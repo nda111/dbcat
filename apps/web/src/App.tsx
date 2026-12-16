@@ -35,8 +35,9 @@ import { Path } from './Path'
 import { openable, QuickLook } from './QuickLook'
 import { ButtonMenu } from '@corecat/ui/components/button-menu'
 import { VaultDialog } from '@corecat/ui/components/vault-dialog'
+import { SearchBox } from './Search'
 import { Sidebar } from './Sidebar'
-import { askUsed, canWrite, clearUploads, flat, hasKey, lock, moveAsked, nameOf, vaultKey, copy, files, folderOf, into, isStarred, makeFolder, moveInto, now, openFile, pick, redo, refresh, rename as renameNode, restore, star, step, toTrash, undo, up, upload, useSteps, useStore, viewKey, why, type Item } from './store'
+import { askUsed, canWrite, clearUploads, flat, found, hasKey, isMine, mayEdit, search, showIn, lock, moveAsked, nameOf, vaultKey, copy, files, folderOf, into, isStarred, makeFolder, moveInto, now, openFile, pick, redo, refresh, rename as renameNode, restore, sealFor, star, step, toTrash, undo, up, upload, useSteps, useStore, viewKey, why, type Item } from './store'
 import { useSwipe } from './swipe'
 
 export function App() {
@@ -69,7 +70,7 @@ export function App() {
       <Uploads />
       <Mailbox />
       <VaultDialog lang={currentLang()} />
-      <DriveHost files={files} lang={currentLang()} nameOf={nameOf} />
+      <DriveHost files={files} lang={currentLang()} nameOf={nameOf} sealName={sealFor} />
       <Toaster /><Tooltips /><ConfirmHost lang={currentLang()} />
     </div>
     </MailProvider>
@@ -110,6 +111,7 @@ function Browser({ compact, drawer, onDrawer, onSwipes }: { compact: boolean; dr
   const [naming, setNaming] = useState<{ title: string; start: string; save: (n: string) => Promise<void> } | null>(null)
   const [versions, setVersions] = useState<Item | null>(null)
   const [sharing, setSharing] = useState<Item | null>(null), [linking, setLinking] = useState<Item | null>(null)
+  const field = useRef<HTMLInputElement>(null), [searching, setSearching] = useState(false), finding = v.kind === 'find'
   const [dropping, setDropping] = useState(false), [editingPath, setEditingPath] = useState(false)
   const shareBackend = useMemo(() => nodeShares(files, sharing?.id ?? ''), [sharing?.id])
   // (what each dialog shows while it fades out: the last it was opened with)
@@ -161,6 +163,17 @@ function Browser({ compact, drawer, onDrawer, onSwipes }: { compact: boolean; dr
     .then((yes) => { if (yes) run(async () => { for (const n of ns) await files.purge(n.id) })() })
   const emptyTrash = () => void askUsed(s.nodes, true).then((yes) => yes && confirm({ title: t('emptyTrashTitle', { n: String(s.nodes.length) }), text: t('purgeText'), ok: t('emptyTrash'), danger: true }))
     .then((yes) => { if (yes) run(async () => { for (const n of now().nodes) await files.purge(n.id) }, t('trashEmptied'))() })
+  /** From the search to the first found, the keys going on from there (a phone: only its keyboard put away) */
+  const toFound = async () => {
+    if (compact) return field.current?.blur()
+    if (now().loading) await found()
+    requestAnimationFrame(() => {
+      const first = seen.current.nodes[0]
+      if (!first || now().view.kind !== 'find') return
+      document.querySelector<HTMLElement>('#list [data-place=here] [role=listbox]')?.focus({ preventScroll: true })
+      pick(new Set([first.id]))
+    })
+  }
   const all = () => pick(new Set(nodes.map((n) => n.id)))
   const stars = s.stars !== null
 
@@ -168,22 +181,24 @@ function Browser({ compact, drawer, onDrawer, onSwipes }: { compact: boolean; dr
   const menu = (ids: Set<string>): MenuItem[][] => {
     const ns = nodes.filter((n) => ids.has(n.id)), n = ns.length === 1 ? ns[0]! : null, some = ns.length > 0
     if (inTrash) return [[item('restore', some ? () => void restore(ns) : undefined)], [item('selectAll', all)], [item('purge', some ? () => purge(ns) : undefined)]]
+    // (found by a search, they may be from anywhere: what's done to them all, only if it may be to each)
+    const mine = v.kind === 'space' || (finding && ns.every(isMine)), edit = writable || (finding && ns.every(mayEdit)), copied = !finding || ns.every((x) => isMine(x) || !!x.path?.length)
     const filesOnly = some && ns.every((x) => x.kind === 'file'), starredAll = some && ns.every(isStarred)
     return [
-      n ? [...(n.kind === 'folder' ? [item('openFolder', () => void into(n)), item('open', () => lookAt(n))] : [item('open', () => lookAt(n))]), ...(n.kind === 'file' ? [item('download', () => void openFile(n, true).catch(fail)), ...(openable(n) ? [item('openTab', () => void openFile(n).catch(fail))] : [])] : []), item('info', () => lookAt(n, true))] : [],
-      !writable || !some ? [] : [
+      n ? [...(n.kind === 'folder' ? [item('openFolder', () => void into(n)), item('open', () => lookAt(n))] : [item('open', () => lookAt(n))]), ...(finding ? [item('showIn', () => void showIn(n))] : []), ...(n.kind === 'file' ? [item('download', () => void openFile(n, true).catch(fail)), ...(openable(n) ? [item('openTab', () => void openFile(n).catch(fail))] : [])] : []), item('info', () => lookAt(n, true))] : [],
+      !edit || !some ? [] : [
         ...(n ? [item('rename', () => rename(n))] : []),
-        ...(v.kind === 'space' ? [item('moveTo', () => void moveAsked(ns))] : []),
-        ...(filesOnly ? [item('copy', () => void copy(ns, folderOf() ?? undefined))] : []),
+        ...(mine ? [item('moveTo', () => void moveAsked(ns))] : []),
+        ...(filesOnly && copied ? [item('copy', () => void copy(ns, folderOf() ?? undefined))] : []),
         ...(n?.kind === 'file' && n.versions ? [item('versions', () => setVersions(n))] : []),
       ],
       [
         ...(stars && some ? [starredAll ? item('unstar', () => void star(ns, false)) : item('star', () => void star(ns.filter((x) => !isStarred(x)), true))] : []),
-        ...(writable && v.kind === 'space' && some ? [ns.every((x) => (x.kind === 'file' ? x.locked : x.name_locked)) ? item('unlock', () => void lock(ns, false)) : item('lock', () => void lock(ns.filter((x) => !(x.kind === 'file' ? x.locked : x.name_locked)), true))] : []),
-        ...(v.kind === 'space' && n ? [item('share', () => setSharing(n)), ...(!n.locked ? [item('link', () => setLinking(n))] : [])] : []),
+        ...(edit && mine && some ? [ns.every((x) => (x.kind === 'file' ? x.locked : x.name_locked)) ? item('unlock', () => void lock(ns, false)) : item('lock', () => void lock(ns.filter((x) => !(x.kind === 'file' ? x.locked : x.name_locked)), true))] : []),
+        ...(mine && n ? [item('share', () => setSharing(n)), ...(!n.locked ? [item('link', () => setLinking(n))] : [])] : []),
       ],
       [item('selectAll', nodes.length ? all : undefined)],
-      v.kind === 'space' && some ? [item('remove', () => trash(ns.map((x) => x.id)))] : [],
+      mine && some ? [item('remove', () => trash(ns.map((x) => x.id)))] : [],
     ]
   }
   /** What can be done with the place itself (a right click where there's nothing) */
@@ -201,6 +216,7 @@ function Browser({ compact, drawer, onDrawer, onSwipes }: { compact: boolean; dr
       if (e.key === 'Escape' && e.defaultPrevented) return
       if (document.querySelector('[role=dialog][data-state=open], [role=alertdialog][data-state=open], [role=menu][data-state=open], [data-drawer]')) return
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'l') { e.preventDefault(); return setEditingPath(true) }
+      if (pressed(e, 'search') || (e.key === '/' && !isTyping(e.target) && !e.ctrlKey && !e.metaKey && !e.altKey)) { e.preventDefault(); field.current?.focus(); field.current?.select(); return }
       if (isTyping(e.target)) return
       const go_ = (fn: () => void) => { e.preventDefault(); fn() }
       if (looking && (e.key === ' ' || e.key === 'Escape')) return go_(() => setLooking(false))
@@ -212,6 +228,7 @@ function Browser({ compact, drawer, onDrawer, onSwipes }: { compact: boolean; dr
       if (pressed(e, 'selectAll')) return go_(all)
       if (pressed(e, 'refresh')) return go_(() => void refresh())
       if (e.key === 'Escape' && picked.length) return go_(() => pick(new Set()))
+      if (e.key === 'Escape' && finding) return go_(() => search(''))
       if (inTrash) {
         if (pressed(e, 'restore') && picked.length) go_(() => void restore(picked))
         else if (pressed(e, 'purge') && picked.length) go_(() => purge(picked))
@@ -243,7 +260,9 @@ function Browser({ compact, drawer, onDrawer, onSwipes }: { compact: boolean; dr
   // open first, then whatever was opened last): the quick look, what's picked, each folder or place gone to; the side's is the drawer's
   // own. With none of them, dbcat is left. A swipe from the left does the last two, with nothing over the page
   const depth = Math.min(40, s.back.length || (flat(v) ? 0 : v.trail.length)), deeper = depth > 0
-  useBack(compact, depth, () => void step('back'))
+  // (what was searched for is one of the places gone to; its box open with nothing written yet, a step of its own)
+  useBack(compact, depth, () => { field.current?.blur(); void step('back') })
+  useBack(compact, searching && !finding, () => field.current?.blur())
   useBack(compact, selectMode || s.picked.size > 0, stopSelecting)
   useBack(compact, looking, () => setLooking(false))
   useSwipe(compact && !drawer && !looking && (selecting || deeper), () => (selecting ? stopSelecting() : void step('back')))
@@ -267,7 +286,7 @@ function Browser({ compact, drawer, onDrawer, onSwipes }: { compact: boolean; dr
 
   // (what an empty place says: of the place shown, which, while another's asked for, is still the one left: it fades out as it was)
   const sv = s.shownView, svWritable = canWrite(sv)
-  const emptyText = sv.kind === 'trash' ? t('trashIsEmpty') : sv.kind === 'recent' ? t('recentNone') : sv.kind === 'shared' && !sv.trail.length ? t('emptyShared') : svWritable ? t('empty') : t('emptyHere')
+  const emptyText = sv.kind === 'trash' ? t('trashIsEmpty') : sv.kind === 'recent' ? t('recentNone') : sv.kind === 'find' ? t('findNone', { text: sv.text.trim() }) : sv.kind === 'shared' && !sv.trail.length ? t('emptyShared') : svWritable ? t('empty') : t('emptyHere')
   const empty = (
     <div className="m-auto flex max-w-sm flex-col items-center gap-3 p-10 text-center" id="list-empty">
       {!s.shown ? null : <>
@@ -291,29 +310,36 @@ function Browser({ compact, drawer, onDrawer, onSwipes }: { compact: boolean; dr
             <span className="min-w-0 flex-1 truncate text-sm font-medium" id="picked-count">{t('selectedN', { n: String(s.picked.size) })}</span>
             <Button size="icon" variant="ghost" id="picked-all" aria-label={t('selectAll')} title={t('selectAll')} onClick={all}><CheckCheck /></Button>
             {pickedOne?.kind === 'file' && <Button size="icon" variant="ghost" id="picked-download" aria-label={t('download')} onClick={() => void openFile(pickedOne, true).catch(fail)}><Download /></Button>}
-            {v.kind === 'space' && writable && <Button size="icon" variant="ghost" id="picked-move" aria-label={t('moveTo')} disabled={!picked.length} onClick={() => void moveAsked(picked)}><FolderInput /></Button>}
-            {v.kind === 'space' && <Button size="icon" variant="ghost" id="picked-trash" aria-label={t('remove')} disabled={!picked.length} onClick={() => { void toTrash(picked.map((x) => x.id)); stopSelecting() }}><Trash2 /></Button>}
+            {(v.kind === 'space' || (finding && picked.every(isMine))) && <Button size="icon" variant="ghost" id="picked-move" aria-label={t('moveTo')} disabled={!picked.length} onClick={() => void moveAsked(picked)}><FolderInput /></Button>}
+            {(v.kind === 'space' || (finding && picked.every(isMine))) && <Button size="icon" variant="ghost" id="picked-trash" aria-label={t('remove')} disabled={!picked.length} onClick={() => { void toTrash(picked.map((x) => x.id)); stopSelecting() }}><Trash2 /></Button>}
             <ButtonMenu label={t('more')} items={menu(s.picked).flat()}>
               <Button size="icon" variant="ghost" aria-label={t('more')} id="picked-more" disabled={!picked.length}><MoreHorizontal /></Button>
             </ButtonMenu>
           </motion.div>
         )}
       </AnimatePresence>
-      <header className="flex h-12 shrink-0 items-center gap-1 border-b px-3">
+      <header id="head" data-compact={compact || undefined} data-searching={(compact && searching) || undefined} className="flex h-12 shrink-0 items-center gap-1 border-b px-3">
         {compact && <Button variant="ghost" size="icon" aria-label={t('menu')} onClick={() => onDrawer(true)}><Menu /></Button>}
         <Button size="icon-sm" variant="ghost" id="up" aria-label={t('up')} title={`${t('up')} (Alt+↑)`} disabled={flat(v) || !v.trail.length} onClick={() => void up()}><ArrowUp /></Button>
         <Path view={v} editing={editingPath} onEditing={setEditingPath} />
-        <motion.span layout="position" className="flex max-sm:hidden">
+        <SearchBox text={finding ? v.text : ''} onText={search} field={field} onOpen={setSearching} onDone={toFound} />
+        {!compact && <motion.span layout="position" className="flex">
           <Button size="icon-sm" variant="ghost" id="undo" aria-label={t('undo')} title={`${t('undo')} (Ctrl+Z)`} disabled={!steps.undo} onClick={() => void undo()}><Undo2 /></Button>
           <Button size="icon-sm" variant="ghost" id="redo" aria-label={t('redo')} title={`${t('redo')} (Ctrl+Shift+Z)`} disabled={!steps.redo} onClick={() => void redo()}><Redo2 /></Button>
-        </motion.span>
+        </motion.span>}
         {compact && nodes.length > 0 && !inTrash && <Button size="icon-sm" variant="ghost" id="select" aria-label={t('select')} title={t('select')} onClick={() => setSelectMode(true)}><SquareCheck /></Button>}
-        <RefreshButton busy={s.loading} onClick={() => void refresh()} />
-        <Button size="icon-sm" variant="ghost" id="view" aria-label={t(view === 'grid' ? 'viewList' : 'viewGrid')} title={t(view === 'grid' ? 'viewList' : 'viewGrid')} onClick={() => setView(view === 'grid' ? 'list' : 'grid')}>
+        {!compact && <RefreshButton busy={s.loading} onClick={() => void refresh()} />}
+        {!compact && <Button size="icon-sm" variant="ghost" id="view" aria-label={t(view === 'grid' ? 'viewList' : 'viewGrid')} title={t(view === 'grid' ? 'viewList' : 'viewGrid')} onClick={() => setView(view === 'grid' ? 'list' : 'grid')}>
           <AnimatePresence initial={false} mode="popLayout">
             <motion.span key={view} initial={{ opacity: 0, scale: 0.6, rotate: -45 }} animate={{ opacity: 1, scale: 1, rotate: 0 }} exit={{ opacity: 0, scale: 0.6, rotate: 45 }} transition={transitions.fast} className="grid place-items-center">{view === 'grid' ? <List /> : <LayoutGrid />}</motion.span>
           </AnimatePresence>
-        </Button>
+        </Button>}
+        {/* (a phone has no room for these, with the search: under More there, as bibcat's) */}
+        {compact && (
+          <ButtonMenu label={t('more')} items={[view === 'grid' ? item('asList', () => setView('list')) : item('asGrid', () => setView('grid')), item('refresh', () => void refresh()), item('undo', steps.undo ? () => void undo() : undefined), item('redo', steps.redo ? () => void redo() : undefined)]}>
+            <Button size="icon-sm" variant="ghost" id="head-more" aria-label={t('more')}><MoreHorizontal /></Button>
+          </ButtonMenu>
+        )}
         <AnimatePresence initial={false} mode="popLayout">
           {writable && (
             <motion.span key="new" layout initial={{ opacity: 0, scale: 0.9 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.9 }} transition={transitions.fast}>
@@ -343,10 +369,13 @@ function Browser({ compact, drawer, onDrawer, onSwipes }: { compact: boolean; dr
       </header>
       <FileList
         nodes={nodes} place={s.shown} way={s.way} grid={view === 'grid'} compact={compact} picked={s.picked} onPick={pick} sort={sort} onSort={(to) => setSortKept(`${to.by} ${to.down ? 'down' : 'up'}`)}
-        onOpen={open} onDownload={(n) => void openFile(n, true).catch(fail)} selecting={selecting} menu={menu} placeMenu={placeMenu} movable={writable && v.kind === 'space'}
-        onDrop={(ids, on) => (on.kind === 'trash' ? trash(ids) : void moveInto(ids, on.id))}
+        onOpen={open} onDownload={(n) => void openFile(n, true).catch(fail)} selecting={selecting} menu={menu} placeMenu={placeMenu} movable={(writable && v.kind === 'space') || finding} finding={s.shownView.kind === 'find' ? s.shownView.text : null}
+        onDrop={(ids, on) => (finding && !nodes.every((n) => isMine(n) || !ids.includes(n.id)) ? void toast.error(t('errNotAllowed')) : on.kind === 'trash' ? trash(ids) : void moveInto(ids, on.id))}
         empty={empty} error={s.error ? <p className="text-destructive p-4 text-sm" id="list-error">{s.error}</p> : null}
       />
+      <AnimatePresence initial={false}>
+        {finding && s.more && nodes.length > 0 && <motion.p key="more" id="find-more" initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }} transition={transitions.base} className="text-muted-foreground shrink-0 overflow-hidden border-t px-4 text-xs leading-8">{t('findMore', { n: String(nodes.length) })}</motion.p>}
+      </AnimatePresence>
       <div aria-hidden id="drop-here" data-on={dropping || undefined} className={cn('border-primary/60 bg-primary/5 pointer-events-none absolute inset-2 z-30 grid place-items-center rounded-xl border-2 border-dashed transition-opacity duration-200', dropping ? 'opacity-100' : 'opacity-0')}>
         <p className="bg-card rounded-full px-4 py-2 text-sm font-medium shadow">{t('dropHere', { where })}</p>
       </div>

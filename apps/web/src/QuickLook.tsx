@@ -42,8 +42,8 @@ function placeFor(id: string, compact: boolean, sized: (room: Size) => Size): Bo
   const high = Math.min(660, innerHeight - 2 * MARGIN), cell = el?.getBoundingClientRect() ?? area
   const row = !!el && cell.width > area.width * 0.6 // (a list's row)
   if (row) {
-    // (each name's end, with its marks; the widest of those in sight)
-    const ends = [...(here?.querySelectorAll<HTMLElement>('[data-item]') ?? [])].flatMap((r) => {
+    // (each name's end, with its marks; the widest of those in sight; those far from it have nothing in them)
+    const ends = [...(here?.querySelectorAll<HTMLElement>('[data-long-row=near] [data-item]') ?? [])].flatMap((r) => {
       const b = r.getBoundingClientRect()
       if (b.bottom < area.top || b.top > area.bottom) return []
       const name = r.querySelector<HTMLElement>('[data-cell=name]') ?? r, parts = [...name.querySelectorAll<HTMLElement>('.fades-out, [data-mark]')]

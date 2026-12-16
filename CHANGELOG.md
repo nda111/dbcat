@@ -14,6 +14,10 @@ The first: the files app of CSW Studio, over the storage of the server (corecat 
 - Shared with other accounts on the server (who may view, or edit); what's shared with you, under Shared with me.
 - Links anyone may open, with a password or an end if you like.
 - A box drawn over files to pick them: nothing but it and what it covers changes till it's let go; Escape calls it off.
+- A search by name (Ctrl+F), in My files, the apps' files and what's shared with you, each shown with where it is. The trash, and locked
+  names but those in the folder you're in, aren't searched.
+- A folder of thousands of files as quick as one of ten: scrolled, picked with a box, dragged and looked at.
+- Moving files, folders are made, renamed and put in the trash in the window that asks where to.
 - A folder's size, all that's in it: in the list, the grid and the sort by size.
 - How much of your storage you use, at the side, with how much is in the trash.
 - Favourites at the side, kept on your server; files with a link, shared or locked marked in the list.

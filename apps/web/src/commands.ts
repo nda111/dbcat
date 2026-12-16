@@ -2,7 +2,7 @@
 // renames, D or Delete to the trash, Shift+N a new folder, Ctrl+A all of them)
 import type { MenuItem } from '@corecat/ui/components/action-menu'
 import { isKey, type Key } from '@corecat/ui/lib/keys'
-import { CheckCheck, Eye, Info, FileLock, KeyRound, Lock, LockOpen, Copy, Download, ExternalLink, FolderInput, FolderOpen, FolderPlus, History, LayoutGrid, Link2, List, Pencil, RefreshCw, Redo2, RotateCcw, Share2, Star, StarOff, Trash2, Undo2, Upload } from 'lucide-react'
+import { CheckCheck, Eye, Info, FileLock, KeyRound, Lock, LockOpen, Copy, Download, ExternalLink, FolderInput, FolderOpen, FolderPlus, FolderSearch, History, LayoutGrid, Link2, List, Pencil, RefreshCw, Redo2, RotateCcw, Search, Share2, Star, StarOff, Trash2, Undo2, Upload } from 'lucide-react'
 import type { ComponentType } from 'react'
 import { t, type TextKey } from './i18n'
 
@@ -10,6 +10,7 @@ type Command = { label: TextKey; icon: ComponentType<{ className?: string }>; sh
 export const COMMANDS = {
   open: { label: 'preview', icon: Eye, shortcut: 'Space', key: { key: ' ' }, also: [{ key: 'enter' }] },
   openFolder: { label: 'open', icon: FolderOpen, shortcut: 'Enter', key: { key: 'enter' } },
+  showIn: { label: 'showIn', icon: FolderSearch, shortcut: 'Shift+Enter', key: { key: 'enter', shift: true } },
   download: { label: 'download', icon: Download, shortcut: 'Ctrl+S', key: { key: 's', ctrl: true } },
   openTab: { label: 'open', icon: ExternalLink },
   info: { label: 'info', icon: Info, shortcut: 'I', key: { key: 'i' } },
@@ -27,6 +28,7 @@ export const COMMANDS = {
   newFolder: { label: 'newFolder', icon: FolderPlus, shortcut: 'Shift+N', key: { key: 'n', shift: true }, focuses: true },
   upload: { label: 'upload', icon: Upload, shortcut: 'U', key: { key: 'u' } },
   selectAll: { label: 'selectAll', icon: CheckCheck, shortcut: 'Ctrl+A', key: { key: 'a', ctrl: true } },
+  search: { label: 'search', icon: Search, shortcut: 'Ctrl+F', key: { key: 'f', ctrl: true } },
   refresh: { label: 'refresh', icon: RefreshCw, shortcut: 'Shift+R', key: { key: 'r', shift: true } },
   undo: { label: 'undo', icon: Undo2, shortcut: 'Ctrl+Z', key: { key: 'z', ctrl: true } },
   redo: { label: 'redo', icon: Redo2, shortcut: 'Ctrl+Shift+Z', key: { key: 'z', ctrl: true, shift: true }, also: [{ key: 'y', ctrl: true }] },

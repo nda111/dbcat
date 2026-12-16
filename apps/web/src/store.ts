@@ -17,9 +17,9 @@ export type Item = Node & { starred?: boolean; linked?: boolean; shared?: boolea
 export type Space = { space: string; root: Node; bytes: number }
 export type Crumb = { id: string; name: string }
 /** (shared: `role`, what the account may do in what's shared, as the share it's in says) */
-export type View = { kind: 'space'; space: string; trail: Crumb[] } | { kind: 'shared'; trail: Crumb[]; role?: 'viewer' | 'editor' } | { kind: 'trash' } | { kind: 'recent' }
-/** A place with no folders in it: the trash, what's recent */
-export const flat = (v: View): v is { kind: 'trash' } | { kind: 'recent' } => v.kind === 'trash' || v.kind === 'recent'
+export type View = { kind: 'space'; space: string; trail: Crumb[] } | { kind: 'shared'; trail: Crumb[]; role?: 'viewer' | 'editor' } | { kind: 'trash' } | { kind: 'recent' } | { kind: 'find'; text: string }
+/** A place with no folders in it: the trash, what's recent, what was searched for */
+export const flat = (v: View): v is { kind: 'trash' } | { kind: 'recent' } | { kind: 'find'; text: string } => v.kind === 'trash' || v.kind === 'recent' || v.kind === 'find'
 export type Upload = { id: number; name: string; stage: 'hash' | 'send' | 'done' | 'failed'; done: number; all: number; error?: string; stop: AbortController; folder: string | null }
 /** How the list came to what it shows: into a folder, out of one, to another place (the side), or the same place again */
 export type Way = 'in' | 'out' | 'side' | 'same'
@@ -37,16 +37,19 @@ type State = {
   stars: Item[] | null
   /** whether the server keeps what's recent (an earlier corecat doesn't) */
   recent: boolean
+  /** more was found than is shown */
+  more: boolean
   /** where it's been: the mouse's Back and Forward buttons go between them */
   back: View[]; forth: View[]
 }
 let state: State = {
   spaces: [], usage: null, view: { kind: 'space', space: 'files', trail: [] }, nodes: [], loading: true, error: null, uploads: [], seq: 0,
-  shown: '', way: 'side', shownView: { kind: 'space', space: 'files', trail: [] }, picked: new Set(), trashed: 0, stars: null, recent: false, back: [], forth: [],
+  shown: '', way: 'side', shownView: { kind: 'space', space: 'files', trail: [] }, picked: new Set(), trashed: 0, stars: null, recent: false, more: false, back: [], forth: [],
 }
 const listeners = new Set<() => void>()
 const set = (patch: Partial<State>) => { state = { ...state, ...patch }; for (const l of listeners) l() }
-export const useStore = () => useSyncExternalStore((f) => { listeners.add(f); return () => { listeners.delete(f) } }, () => state)
+const listen = (f: () => void) => { listeners.add(f); return () => { listeners.delete(f) } }
+export const useStore = () => useSyncExternalStore(listen, () => state)
 export const now = () => state
 
 /** A space's name as a person reads it */
@@ -99,6 +102,8 @@ async function lookRecent() {
   try { const r = await hub.api('GET', `${STORE}/recent?limit=1`); set({ recent: r.status < 300 }) } catch { /* (not reached) */ }
 }
 export const isStarred = (n: Item) => !!n.starred || !!state.stars?.some((s) => s.id === n.id)
+/** Whether it's a favourite, for a row (drawn again only as that changes) */
+export const useStarred = (n: Item) => useSyncExternalStore(listen, () => isStarred(n))
 async function starOne(id: string, on: boolean) {
   const r = await hub.api(on ? 'PUT' : 'DELETE', `${STORE}/${id}/star`)
   if (r.status >= 300) throw new FilesError(r.status, String((r.body as { detail?: string } | null)?.detail ?? ''))
@@ -144,6 +149,60 @@ async function listAll(folder?: string): Promise<Item[]> {
   }
 }
 
+/** What's come again as it was stays the very same thing, and all of it the same list: what's drawn of it isn't drawn again */
+function unchanged(was: Item[], now: Item[]): Item[] {
+  const had = new Map(was.map((n) => [n.id, n])), same = (a: Item, b: Item) => JSON.stringify(a) === JSON.stringify(b)
+  const out = now.map((n) => { const old = had.get(n.id); return old && same(old, n) ? old : n })
+  return out.length === was.length && out.every((n, i) => n === was[i]) ? was : out
+}
+
+// ---- searching, by name: every space of the account's, and all that's shared with it. What's found is a place of its own; Back, or the
+// text emptied, is back where one was
+const FOUND = 500
+/** Those with a locked name in the folder it was begun in: the server can't read their names; here they're open */
+let lockedHere: Item[] = []
+async function findNow(text: string): Promise<Item[]> {
+  const q = text.trim().toLowerCase(), near = lockedHere.filter((n) => n.name.toLowerCase().includes(q)).slice(0, 50)
+  const [{ nodes, more }, open] = await Promise.all([files.search(text.trim(), { limit: FOUND }), Promise.all(near.map((n) => files.get(n.id).catch(() => null)))])
+  if (state.view.kind === 'find' && state.view.text === text) set({ more })
+  return named([...nodes, ...open.filter((n): n is Node => !!n && !n.in_trash)])
+}
+let typed: ReturnType<typeof setTimeout> | undefined
+/** Searched for, as it's typed (asked once the typing stops a moment); emptied: back where it was before */
+export function search(text: string) {
+  const v = state.view
+  clearTimeout(typed)
+  if (!text.trim()) { if (v.kind === 'find') step('back'); return }
+  if (v.kind !== 'find') {
+    lockedHere = canWrite(v) && v.kind === 'space' ? state.nodes.filter((n) => n.name_locked && !n.hidden) : []
+    set({ back: [...state.back, v].slice(-100), forth: [] })
+  }
+  asked++ // (what was being asked for is of the place left)
+  set({ view: { kind: 'find', text }, error: null, picked: new Set(), loading: true })
+  typed = setTimeout(() => void found(), 160)
+}
+/** What's searched for, asked at once */
+export async function found(): Promise<void> {
+  const v = state.view
+  clearTimeout(typed)
+  if (v.kind !== 'find') return
+  const n = ++asked
+  set({ loading: true })
+  try {
+    const nodes = (await findNow(v.text)).filter((x) => !leaving.has(x.id))
+    if (n === asked) set({ nodes: unchanged(state.nodes, nodes), loading: false, error: null, seq: state.seq + 1, way: state.shown === 'find' ? 'same' : 'side', shown: 'find', shownView: v })
+  } catch (e) { if (n === asked) set({ loading: false, error: why(e), shown: 'find', shownView: v, nodes: [], way: 'side' }) }
+}
+/** Whether it's the account's own (not what's shared with it) */
+export const isMine = (n: Item) => !n.from && (!hub.state.user || n.owner === hub.state.user.id)
+/** Whether it may be changed: its own, or shared to edit */
+export const mayEdit = (n: Item) => isMine(n) || n.role === 'editor'
+/** Not those in a folder that's among them too: what's done to it is done to them */
+function tops<T extends Item>(ns: T[]): T[] {
+  const all = new Set(ns.map((n) => n.id))
+  return ns.filter((n) => !n.path?.some((p) => all.has(p.id)))
+}
+
 let asked = 0
 /** What's in the view, asked again (and the spaces, the use, the trash and the favourites, which any change may move) */
 export async function refresh(way: Way = 'same'): Promise<void> {
@@ -156,10 +215,11 @@ export async function refresh(way: Way = 'same'): Promise<void> {
     const v = state.view
     const all = await named(v.kind === 'trash' ? trash ?? await files.trash()
       : v.kind === 'recent' ? await recentNow()
+      : v.kind === 'find' ? await findNow(v.text)
       : v.kind === 'shared' && !v.trail.length ? await files.shared()
       : await listAll(folderOf(v) ?? undefined))
     if (n !== asked) return
-    const nodes = v.kind === 'trash' ? all : all.filter((x) => !leaving.has(x.id))
+    const nodes = unchanged(state.nodes, v.kind === 'trash' ? all : all.filter((x) => !leaving.has(x.id)))
     const key = viewKey(v), ids = new Set(nodes.map((x) => x.id))
     set({ nodes, loading: false, error: null, seq: state.seq + 1, shown: key, shownView: v, way: key === state.shown ? 'same' : way, picked: new Set([...state.picked].filter((id) => ids.has(id))) })
   } catch (e) {
@@ -211,29 +271,33 @@ export function step(by: 'back' | 'forth'): boolean {
 export function into(node: Item) {
   const v = state.view
   if (v.kind === 'trash' || node.kind !== 'folder') return
-  if (v.kind === 'recent') return goTo(node)
+  if (v.kind === 'recent' || v.kind === 'find') return goTo(node)
   const role = v.kind === 'shared' && !v.trail.length ? (node.role === 'editor' ? 'editor' : 'viewer') : undefined
   return go({ ...v, trail: [...v.trail, { id: node.id, name: node.name }], ...(role && { role }) }, 'in')
 }
 
-/** Where a node is (a favourite, say): its space and the folders down to it (and it, a folder); one shared with the account, from
- *  what's shared (its owner's folders above it can't be seen) */
+/** The folder it's in (or, `itself`, the folder it is), from the path the server gave with it: in a space, from its top; shared, from
+ *  what's shared */
+function placeIn(n: Item, itself: boolean): View {
+  const own = isMine(n), above = (n.path ?? []).slice(own ? 1 : 0).map((c) => ({ id: c.id, name: c.name_locked ? opened.get(c.name) ?? t('lockedName') : c.name }))
+  const trail = itself ? [...above, { id: n.id, name: n.name }] : above
+  return own ? { kind: 'space', space: n.space, trail } : { kind: 'shared', trail, role: n.role === 'editor' ? 'editor' : 'viewer' }
+}
+/** Where one found is, for a person */
+export const placeText = (n: Item) => (n.path ? pathOf(placeIn(n, false)).join(' / ') : '')
+/** Shown where it is: its folder, it picked there */
+export async function showIn(n: Item) {
+  await go(placeIn(n, false))
+  set({ picked: new Set([n.id]) })
+}
+
+/** Where a node is (a favourite, say), and it picked there, a file: by its path, asked of the server if it didn't come with it (what's
+ *  shared with the account: from what's shared; its owner's folders above that aren't told) */
 export async function placeOf(node: Item): Promise<{ view: View; pick?: string }> {
-  const chain: Crumb[] = node.kind === 'folder' ? [{ id: node.id, name: node.name }] : []
-  let parent = node.parent
-  const mine = state.spaces.find((s) => s.space === node.space && (s.root.id === node.id || true))
-  try {
-    if (!mine || node.from || (hub.state.user && node.owner !== hub.state.user.id)) throw new Error('shared')
-    while (parent && parent !== mine.root.id) {
-      const p = await files.get(parent)
-      chain.unshift({ id: p.id, name: p.name })
-      parent = p.parent
-    }
-    if (node.id === mine.root.id) chain.length = 0
-    return { view: { kind: 'space', space: mine.space, trail: chain }, pick: node.kind === 'file' ? node.id : undefined }
-  } catch {
-    return { view: { kind: 'shared', trail: node.kind === 'folder' ? [{ id: node.id, name: node.name }] : [], role: node.role === 'editor' ? 'editor' : 'viewer' }, pick: node.id }
-  }
+  const got = node.path ? node : await files.get(node.id).catch(() => null)
+  // (not to be had: what's shared, it alone)
+  if (!got?.path) return { view: { kind: 'shared', trail: node.kind === 'folder' ? [{ id: node.id, name: node.name }] : [], role: node.role === 'editor' ? 'editor' : 'viewer' }, pick: node.id }
+  return { view: placeIn({ ...node, path: got.path, role: node.role ?? got.role }, node.kind === 'folder'), pick: node.kind === 'file' ? node.id : undefined }
 }
 export async function goTo(node: Item) {
   const p = await placeOf(node)
@@ -322,12 +386,21 @@ export async function moveAsked(ns: Item[]) {
   const parents = new Set(ns.map((n) => n.parent)), where = parents.size === 1 ? [...parents][0] ?? undefined : undefined
   const to = await pickFolder({ title: ns.length === 1 ? t('moveTitle', { name: ns[0]!.name }) : t('moveTitleN', { n: String(ns.length) }), ok: t('move'), exclude: new Set(ns.map((n) => n.id)), not: where, start: ns[0]?.space === 'files' ? where : undefined })
   if (to) await moveInto(ns.map((n) => n.id), to.folder.id)
+  else void refresh() // (folders may have been made, renamed or put in the trash in it, though nothing was moved)
 }
 /** A locked name, for corecat's dialogs (null: not opened here yet) */
 export const nameOf = (n: Node) => opened.get(n.name) ?? null
+/** And one changed there: locked as it's to be kept (the vault asked for, if it isn't open) */
+export async function sealFor(n: Node, name: string): Promise<string> {
+  const sealed = await nameFor({ ...n, name_locked: true }, name)
+  opened.set(sealed, name)
+  return sealed
+}
 
 /** Moved into a folder (dropped there, or from the dialog): those of the same name there get another */
-export async function moveInto(ids: string[], folder: string) {
+export async function moveInto(all: string[], folder: string) {
+  const ids = tops(all.map((id) => state.nodes.find((n) => n.id === id)).filter((n): n is Item => !!n)).map((n) => n.id)
+  for (const id of all) if (!state.nodes.some((n) => n.id === id)) ids.push(id) // (one not in the list: a favourite)
   const from = new Map<string, string>()
   for (const id of ids) {
     const p = state.nodes.find((n) => n.id === id)?.parent ?? (await files.get(id).catch(() => null))?.parent
@@ -335,7 +408,7 @@ export async function moveInto(ids: string[], folder: string) {
   }
   const going = [...from.keys()]
   if (!going.length) return
-  goneNow(going.filter(() => folderOf() !== folder))
+  if (state.view.kind !== 'find') goneNow(going.filter(() => folderOf() !== folder)) // (found, it's still found, elsewhere)
   await did(t('movedN', { n: String(going.length) }), async () => { for (const id of going) await files.move(id, folder, 'rename') },
     async () => { for (const id of going) await files.move(id, from.get(id)!, 'rename') })
 }
@@ -369,7 +442,7 @@ const leaving = new Set<string>()
 export async function toTrash(all: string[], next?: () => string | null) {
   const there = () => all.map((id) => state.nodes.find((n) => n.id === id)).filter((n): n is Item => !!n)
   if (!(await askUsed(there()))) return
-  const ids = there().map((n) => n.id) // (pressed twice while it was being asked: gone once)
+  const ids = tops(there()).map((n) => n.id) // (pressed twice while it was being asked: gone once)
   if (!ids.length) return
   const then = next?.()
   for (const id of ids) leaving.add(id)
@@ -393,9 +466,10 @@ export async function makeFolder(name: string, parent: string | undefined) {
   let made: string | null = null
   await did(t('folderMade', { name }), async () => { if (made) await files.restore(made); else made = (await files.mkdir(name, { parent })).id }, () => files.remove(made!), { rethrow: true })
 }
+/** (each in `to`; found by a search: each where it is) */
 export async function copy(ns: Item[], to: string | undefined) {
   let made: string[] = []
-  await did(t('copied'), async () => { if (made.length) { for (const id of made) await files.restore(id) } else for (const n of ns) made.push((await files.copy(n.id, to)).id) },
+  await did(t('copied'), async () => { if (made.length) { for (const id of made) await files.restore(id) } else for (const n of ns) made.push((await files.copy(n.id, to ?? n.parent ?? undefined)).id) },
     async () => { for (const id of made) await files.remove(id) })
 }
 export async function restoreVersion(n: Item, object: string) {
@@ -480,7 +554,8 @@ async function lockOne(n: Item, on: boolean, k: VaultKey) {
   // (content and name in one step: locked, the name goes sealed with it; opened, the plain name comes back with it)
   await files.upload(bytes, { replace: n.id, name: n.name, type: n.type, ...(on && { lock: { key: k } }) })
 }
-export async function lock(ns: Item[], on: boolean) {
+export async function lock(all: Item[], on: boolean) {
+  const ns = tops(all) // (never one twice: what's in a folder is locked with it)
   const k = await vaultKey()
   if (!k) return
   const busy = toast.loading(t(on ? 'locking' : 'unlocking'))

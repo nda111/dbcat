@@ -27,3 +27,19 @@ html, body { overscroll-behavior: none; }
 #crumbs[data-gone] [data-crumb-label], .path-field[data-gone] [data-crumb-label] { opacity: 0; }
 #crumbs [data-sep] { transition: opacity .2s ease-out; }
 #crumbs[data-gone] [data-sep] { opacity: 0; }
+/* The search at the head (Search.tsx; bibcat's, as tabcat's): it opens a little past its width and back; it closes gliding, not past (the
+   glass would be cut), the words gone first, and gives a squish as it stops */
+input[type="search"]::-webkit-search-cancel-button { display: none; }
+.search-box { --spring: cubic-bezier(.34, 1.45, .55, 1); width: 32px; transition: width .24s cubic-bezier(.3, .8, .4, 1), border-color .15s, background-color .15s, box-shadow .15s; }
+.search-box[data-search=open] { width: min(260px, 45vw); transition: width .32s var(--spring), border-color .15s, background-color .15s, box-shadow .15s; }
+.search-box .search-words { opacity: 0; transition: opacity .12s; }
+.search-box[data-search=open] .search-words { opacity: 1; transition: opacity .15s .12s; }
+.search-box[data-settle] { animation: search-settle .3s ease-out; }
+@keyframes search-settle { 0% { transform: scale(1); } 35% { transform: scale(.86, 1.08); } 65% { transform: scale(1.06, .96); } 100% { transform: scale(1); } }
+/* A phone searching: the head is the search only; what else is there fades and folds away, and comes back after */
+#head[data-compact] { transition: column-gap .26s; }
+#head[data-compact] > :not(.search-box) { transition: opacity .18s, max-width .26s cubic-bezier(.3, .8, .4, 1), margin .26s, padding .26s; max-width: 60vw; }
+#head[data-searching] { column-gap: 0; }
+#head[data-searching] .search-box[data-search=open] { width: 100%; flex: 1; }
+#head[data-searching] > :not(.search-box) { opacity: 0; min-width: 0; max-width: 0; margin: 0; padding-inline: 0; border-width: 0; overflow: hidden; pointer-events: none; visibility: hidden; transition: opacity .18s, max-width .26s cubic-bezier(.3, .8, .4, 1), margin .26s, padding .26s, visibility 0s .26s; }
+@media (prefers-reduced-motion: reduce) { .search-box, .search-box[data-search=open] { transition: none; } .search-box[data-settle] { animation: none; } }

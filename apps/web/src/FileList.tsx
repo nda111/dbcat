@@ -6,6 +6,7 @@
 import { ActionMenu, type MenuItem } from '@corecat/ui/components/action-menu'
 import { ButtonMenu } from '@corecat/ui/components/button-menu'
 import { Checkbox } from '@corecat/ui/components/checkbox'
+import { LongList, LongRow, type LongListHandle } from '@corecat/ui/components/long-list'
 import { ScrollArea } from '@corecat/ui/components/scroll-area'
 import { startBoxing } from '@corecat/ui/lib/marquee'
 import { onlyClickOn, press } from '@corecat/ui/lib/press'
@@ -14,15 +15,16 @@ import { cn } from 'cn'
 import { ArrowUp, Check, Columns3, Folder, Link2, Lock, MoreVertical, MoveHorizontal, Star, Users } from 'lucide-react'
 import { endingOf, kindOf } from './kinds'
 import { AnimatePresence, motion, useIsPresent } from 'motion/react'
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
+import { createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from 'react'
 import { drag, dropOf } from './drag'
 import { FadeText } from './FadeText'
-import { bytes, t, when, type TextKey } from './i18n'
+import { bytes, currentLang, t, when, type TextKey } from './i18n'
 import { useKept } from './kept'
-import { isStarred, previewUrl, shownAs, thumbOf, type Item, type Way } from './store'
+import { marked } from './Search'
+import { isMine, isStarred, placeText, previewUrl, shownAs, thumbOf, useStarred, type Item, type Way } from './store'
 
 // ---- the columns: which are shown, how wide, kept in this browser
-export type Col = 'name' | 'size' | 'type' | 'changed' | 'made' | 'from'
+export type Col = 'name' | 'size' | 'type' | 'changed' | 'made' | 'from' | 'where'
 const NAME_MIN = 160
 const COLS: { id: Col; label: TextKey; width: number; min: number; value: (n: Item) => string | number }[] = [
   { id: 'name', label: 'name', width: 0, min: NAME_MIN, value: (n) => n.name.toLocaleLowerCase() },
@@ -31,6 +33,8 @@ const COLS: { id: Col; label: TextKey; width: number; min: number; value: (n: It
   { id: 'changed', label: 'changed', width: 130, min: 80, value: (n) => n.trashed ?? n.changed },
   { id: 'made', label: 'made', width: 130, min: 80, value: (n) => n.made },
   { id: 'from', label: 'from', width: 120, min: 70, value: (n) => (n.from ?? '').toLocaleLowerCase() },
+  // (only of what's found by a search: the folder it's in)
+  { id: 'where', label: 'where', width: 200, min: 90, value: (n) => placeText(n).toLocaleLowerCase() },
 ]
 type Columns = { shown: Col[]; widths: Partial<Record<Col, number>> }
 const KEY = 'dbcat:columns', DEFAULT: Columns = { shown: ['name', 'size', 'type', 'changed'], widths: {} }
@@ -74,11 +78,6 @@ export function IconOf({ n, className }: { n: Pick<Item, 'kind' | 'name' | 'type
   return <k.icon data-kind-of={k.group} className={cn(k.tone, className)} />
 }
 
-// (one coming opens its room, one going closes it, so those around it move over rather than jump; as bibcat's rows)
-const COME = { initial: { opacity: 0, y: -6, height: 0 }, animate: { opacity: 1, y: 0, height: 'auto' } }
-// (dropped somewhere else: its copy carried there is what's seen; it only gives up its room)
-const DROPPED = { height: 0, opacity: 0, transition: { height: transitions.base, opacity: { duration: 0 } } }
-const GONE = { opacity: 0, height: 0, x: -24, transition: { ...transitions.base, opacity: transitions.fast, x: transitions.fast } }
 // (another place: deeper in, it comes from the right, the one left going left; out, the other way; elsewhere, it fades up)
 const PLACE = {
   enter: (w: Way) => (w === 'in' ? { opacity: 0, x: 28 } : w === 'out' ? { opacity: 0, x: -28 } : { opacity: 0, y: 10 }),
@@ -102,21 +101,177 @@ type Props = {
   /** may be dragged (not in the trash, nor what's only seen) */
   movable: boolean
   empty: ReactNode; error: ReactNode
+  /** what's searched for (else null): marked in the names, and each shown with where it is */
+  finding?: string | null
 }
 
-export function FileList({ nodes, place, way, grid, compact, picked, onPick, sort, onSort, onOpen, onDownload, selecting = false, menu, placeMenu, onDrop, movable, empty, error }: Props) {
-  const anchor = useRef<string | null>(null), last = useRef<string | null>(null)
+// ---- a long list: only the rows near sight have anything in them (corecat's long-list), and a row is drawn again only as it changes:
+// what's lit is asked row by row, not by drawing the list again
+/** What's shown as picked: what is, or, while a box is drawn, what it would be */
+function createLit() {
+  let lit: ReadonlySet<string> = new Set()
+  const heard = new Set<() => void>()
+  const subscribe = (f: () => void) => { heard.add(f); return () => void heard.delete(f) }
+  return {
+    set(next: ReadonlySet<string>) { if (next !== lit) { lit = next; heard.forEach((f) => f()) } },
+    useHas: (id: string) => useSyncExternalStore(subscribe, () => lit.has(id)),
+  }
+}
+type Column = (typeof COLS)[number]
+/** What every row is drawn by: the columns, their widths, what can be done with a row (`does`: as it is at the press, not as it was drawn) */
+type Look = {
+  compact: boolean; movable: boolean; resizing: boolean; /** (a phone: the boxes to pick by are out) */ any: boolean
+  shown: Column[]; template: CSSProperties | undefined; cellStyle: (c: Column) => CSSProperties | undefined
+  finding: string | null
+  lit: ReturnType<typeof createLit>
+  does: RefObject<{ toggle: (id: string) => void; grab: (e: PointerEvent, id: string) => void; doubled: (n: Item) => void; menu: (id: string) => MenuItem[] }>
+}
+const RowLook = createContext<Look | null>(null)
+const dropOn = (n: Item, movable: boolean) => (n.kind === 'folder' && movable && isMine(n) ? `folder ${n.id}` : undefined)
+// (how high one not seen yet is thought to be: a list's row, a phone's, a card)
+const HIGH = { list: 32, phone: 58, card: 150.7 }
+
+/** The rows, or the cards, of one place. Drawn again only as what's in the place changes, not as something's picked. `longs`: where each
+ *  list says how it's reached (two for a moment, one sliding out as another comes) */
+const Rows = memo(function Rows({ nodes, grid, compact, movable, still, at, longs }: { nodes: Item[]; grid: boolean; compact: boolean; movable: boolean; still: boolean; at: string; longs: Map<string, LongListHandle> }) {
+  const long = useRef<LongListHandle>(null), keys = useMemo(() => nodes.map((n) => n.id), [nodes])
+  useLayoutEffect(() => { const own = long.current!; longs.set(at, own); return () => { if (longs.get(at) === own) longs.delete(at) } }, [at, longs])
+  return (
+    <LongList ref={long} keys={keys} grid={grid} still={still} estimate={grid ? HIGH.card : compact ? HIGH.phone : HIGH.list}>
+      {nodes.map((n) => (
+        <LongRow key={n.id} id={n.id} data-row={n.id} className={grid ? 'w-[148px]' : 'shrink-0 overflow-clip'}
+          far={{ role: 'option', 'aria-label': n.name, 'data-item': n.id, 'data-name': n.name, 'data-kind': n.kind, 'data-drop': dropOn(n, movable) }}>
+          {grid ? <Card n={n} /> : <Row n={n} />}
+        </LongRow>
+      ))}
+    </LongList>
+  )
+})
+
+/** Its box, to pick it by. (Its tick shrinks away first, then the box fades: nothing goes at once at the end; on a phone, the boxes come
+ *  in by opening their room when something's picked (held), the names sliding over, and go the same way) */
+function PickBox({ n, on, className }: { n: Item; on: boolean; className?: string }) {
+  const { compact, any, does } = useContext(RowLook)!
+  return (
+    <Checkbox data-pick-box checked={on} aria-label={n.name} onCheckedChange={() => does.current.toggle(n.id)} onPointerDown={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}
+      style={compact ? { width: any ? 16 : 0, marginRight: any ? 0 : -10, opacity: any ? 1 : 0, borderWidth: any ? undefined : 0 } : undefined}
+      className={cn('bg-card shrink-0 overflow-hidden', compact ? 'pick-box-room' : 'pick-box-fade opacity-0 group-hover/row:opacity-100 data-[state=checked]:opacity-100 [[data-any-picked]_&]:opacity-100', className)} />
+  )
+}
+/** Its name, what was searched for marked in it */
+function NameOf({ n }: { n: Item }) { const { finding } = useContext(RowLook)!; return <>{finding && !n.hidden ? marked(n.name, finding) : n.name}</> }
+function Marks({ n }: { n: Item }) {
+  const starred = useStarred(n)
+  return (
+    <>
+      {starred && <Star data-mark="star" className="fill-primary/80 text-primary/80 size-3.5 shrink-0" aria-label={t('star')} />}
+      {n.linked && <Link2 data-mark="link" className="text-primary/75 size-3.5 shrink-0" aria-label={t('hasLink')} />}
+      {n.shared && <Users data-mark="shared" className="text-primary/75 size-3.5 shrink-0" aria-label={t('isShared')} />}
+      {n.locked && <Lock className="text-muted-foreground size-3.5 shrink-0" aria-label={t('locked')} />}
+    </>
+  )
+}
+/** On a phone, its menu, a press away: what a right click gives elsewhere; gone while picking. What's in it is made as it's pressed */
+function RowMenu({ n }: { n: Item }) {
+  const { any, does } = useContext(RowLook)!, [items, setItems] = useState<MenuItem[]>([])
+  const make = () => setItems(does.current.menu(n.id))
+  return (
+    <span onPointerDownCapture={make} onKeyDownCapture={make} onPointerDown={(e) => e.stopPropagation()} className={cn('-my-1 -mr-1.5 shrink-0 transition-opacity duration-200', any && 'pointer-events-none opacity-0')}>
+      <ButtonMenu label={n.name} items={items}>
+        <button type="button" data-row-menu aria-label={t('more')} className="text-muted-foreground active:bg-accent grid size-9 place-items-center rounded-md"><MoreVertical className="size-4" /></button>
+      </ButtonMenu>
+    </span>
+  )
+}
+function Cell({ c, n, on }: { c: Column; n: Item; on: boolean }): ReactNode {
+  const dash = <span className="text-muted-foreground/60">-</span>
+  switch (c.id) {
+    case 'name': return (
+      <span className="flex min-w-0 flex-1 items-center gap-2.5">
+        <PickBox n={n} on={on} />
+        <IconOf n={n} className="size-4 shrink-0" />
+        <FadeText className={cn('min-w-0 pr-1', n.hidden && 'text-muted-foreground italic')}><NameOf n={n} /></FadeText>
+        <Marks n={n} />
+      </span>
+    )
+    case 'size': return <span className="text-muted-foreground text-xs tabular-nums">{sizeOf(n) ?? dash}</span>
+    case 'type': return <span className="text-muted-foreground truncate text-xs">{typeOf(n)}</span>
+    case 'changed': return <span className="text-muted-foreground truncate text-xs tabular-nums">{when(n.trashed ?? n.changed)}</span>
+    case 'made': return <span className="text-muted-foreground truncate text-xs tabular-nums">{when(n.made)}</span>
+    case 'from': return <span className="text-muted-foreground truncate text-xs">{n.from ?? dash}</span>
+    case 'where': return <span className="text-muted-foreground min-w-0 truncate text-xs" title={placeText(n)}>{placeText(n)}</span>
+  }
+}
+/** What a row and a card have the same */
+function useRow(n: Item) {
+  const look = useContext(RowLook)!, on = look.lit.useHas(n.id), { compact, movable, does } = look
+  return { look, on, own: {
+    'data-item': n.id, 'data-name': n.name, 'data-kind': n.kind, 'data-drop': dropOn(n, movable), role: 'option', 'aria-selected': on,
+    onPointerDown: (e: PointerEvent) => does.current.grab(e, n.id), onDoubleClick: () => does.current.doubled(n), onContextMenu: (e: { preventDefault(): void }) => { if (compact) e.preventDefault() },
+  } }
+}
+const Row = memo(function Row({ n }: { n: Item }) {
+  const { look: { compact, any, resizing, template, shown, cellStyle, finding }, on, own } = useRow(n)
+  return (
+    <div {...own} data-easing={!resizing || undefined} style={template}
+      className={cn('group/row data-[drop-into]:bg-primary/15 data-[drop-into]:ring-primary/50 mx-1.5 cursor-default rounded-md py-1.5 pl-2.5 text-sm transition-[background-color,box-shadow,opacity] duration-200 select-none data-[drop-into]:ring-2',
+        compact ? 'flex items-center gap-2.5 py-2.5 pr-2.5' : 'grid items-center pr-[62px]', on ? 'bg-selected' : 'hover:bg-accent/60')}>
+      {compact ? (
+        <>
+          <PickBox n={n} on={on} />
+          <IconOf n={n} className="size-5 shrink-0" />
+          <span className="grid min-w-0 flex-1 gap-0.5">
+            <span className="flex min-w-0 items-center gap-1.5"><FadeText className="font-medium"><NameOf n={n} /></FadeText><Marks n={n} /></span>
+            <span className="text-muted-foreground truncate text-xs">{[sizeOf(n) ?? '', finding ? placeText(n) : when(n.trashed ?? n.changed), n.from ? t('sharedBy', { name: n.from }) : ''].filter(Boolean).join(' · ')}</span>
+          </span>
+          <RowMenu n={n} />
+        </>
+      ) : shown.map((c) => <span key={c.id} data-cell={c.id} style={cellStyle(c)} className="flex min-w-0 overflow-hidden"><Cell c={c} n={n} on={on} /></span>)}
+    </div>
+  )
+})
+const Card = memo(function Card({ n }: { n: Item }) {
+  const { look: { compact, finding }, on, own } = useRow(n)
+  return (
+    <div {...own} className={cn('group/row data-[drop-into]:bg-primary/15 data-[drop-into]:ring-primary/50 flex cursor-default flex-col gap-1 rounded-lg p-2 transition-[background-color,box-shadow] duration-200 select-none data-[drop-into]:ring-2', on ? 'bg-selected' : 'hover:bg-accent/60')}>
+      {/* (its picture: a preview where there's one, on a card of its own; else its kind's, drawn in lines, on nothing) */}
+      <span data-card={n.kind} className="relative grid aspect-[4/3] place-items-center">
+        {n.kind === 'folder' ? <Folder className="text-primary size-14 stroke-[1.25]" /> : <Thumb n={n} fill={compact} />}
+        <span className="absolute top-0.5 right-0.5 flex items-center gap-1"><Marks n={n} /></span>
+        <PickBox n={n} on={on} className="absolute top-0.5 left-0.5" />
+      </span>
+      <span className="flex min-w-0 flex-col items-center px-0.5">
+        <span className={cn('w-full truncate text-center text-xs font-medium', n.hidden && 'text-muted-foreground italic')} title={n.name}><NameOf n={n} /></span>
+        <span className="text-muted-foreground w-full truncate text-center text-[11px] tabular-nums" title={finding ? placeText(n) : undefined}>{finding ? placeText(n) : n.kind === 'file' ? sizeOf(n) : [sizeOf(n) ?? '', n.from ? t('sharedBy', { name: n.from }) : ''].filter(Boolean).join(' · ') || t('folder')}</span>
+      </span>
+    </div>
+  )
+})
+
+export function FileList({ nodes, place, way, grid, compact, picked, onPick, sort, onSort, onOpen, onDownload, selecting = false, menu, placeMenu, onDrop, movable, empty, error, finding = null }: Props) {
+  const anchor = useRef<string | null>(null), last = useRef<string | null>(null), reveal = useRef<string | null>(null)
   // (the list of the place shown: while one place slides out and another in, there are two, and only the coming one's is meant)
   const list = { get current() { return document.querySelector<HTMLDivElement>('#list [data-place=here] [role=listbox]') } }
+  const longs = useRef(new Map<string, LongListHandle>()).current, at$ = `${place} ${grid ? 'grid' : 'list'}`, long = () => longs.get(at$)
   const [cols, setCols] = useColumns()
   const [turns, setTurns] = useState(sort.down ? 1 : 0), [band, setBand] = useState<{ top: number; height: number; left: number; width: number } | null>(null)
-  /** those picked as the box is drawn now (else null); `lit`: those shown as picked */
-  const [drawn, setDrawn] = useState<ReadonlySet<string> | null>(null), lit = drawn ?? picked
+  // (`lit`: those shown as picked; while a box is drawn, those it would pick)
+  const [lit] = useState(createLit), boxing = useRef(false)
+  useLayoutEffect(() => { if (!boxing.current) lit.set(picked) }, [picked])
   useEffect(() => { if (turns % 2 !== (sort.down ? 1 : 0)) setTurns((n) => n + 1) }, [sort.down])
   const [fading, setFading] = useState<ReadonlyMap<Col, 'in' | 'out'>>(new Map())
-  const ids = nodes.map((n) => n.id), shown = COLS.filter((c) => cols.shown.includes(c.id) || fading.get(c.id) === 'out')
+  const ids = useMemo(() => nodes.map((n) => n.id), [nodes]), searched = finding !== null, shows = (id: Col) => (id === 'where' ? searched : cols.shown.includes(id)), shown = COLS.filter((c) => shows(c.id) || fading.get(c.id) === 'out')
+  // (where each is: its column comes in as something's searched for, and goes after, as one chosen does)
+  const wasSearched = useRef(searched)
+  useLayoutEffect(() => {
+    if (wasSearched.current === searched) return
+    wasSearched.current = searched
+    const less = () => setFading((m) => { const n = new Map(m); n.delete('where'); return n })
+    setFading((m) => new Map(m).set('where', searched ? 'in' : 'out'))
+    if (searched) requestAnimationFrame(() => requestAnimationFrame(less)); else { const k = setTimeout(less, 320); return () => { clearTimeout(k); less() } }
+  }, [searched])
   const [fit, setFit] = useKept<'fit' | 'set'>('columns-fit', 'set'), [room, setRoom] = useState(0)
-  const fitted = useMemo(() => (fit === 'fit' && !compact && room ? fittedWidths(nodes, shown.map((c) => c.id), room - 12 * (shown.length - 1)) : null), [fit, compact, nodes, cols.shown.join(), room])
+  const fitted = useMemo(() => (fit === 'fit' && !compact && room ? fittedWidths(nodes, shown.map((c) => c.id), room - 12 * (shown.length - 1)) : null), [fit, compact, nodes, cols.shown.join(), searched, room])
   const [nameHeld, setNameHeld] = useState<number | null>(null), [, setEasing] = useState(false), [resizing, setResizing] = useState(false)
   const head$ = useRef<HTMLDivElement>(null), [menuFor, setMenuFor] = useState<Set<string> | null>(null), [onPlace, setOnPlace] = useState(false)
   const lastCol = shown.at(-1)?.id, gone = (c: (typeof COLS)[number]) => fading.has(c.id)
@@ -152,7 +307,7 @@ export function FileList({ nodes, place, way, grid, compact, picked, onPick, sor
       setResizing(false)
       if (!off) { setFit('fit'); setNameHeld(null); return }
       setFit('set')
-      const others = COLS.filter((c) => cols.shown.includes(c.id) && c.id !== 'name').reduce((sum, c, k, all) => sum + (cols.widths[c.id] ?? c.width) + (k === all.length - 1 ? 0 : 12), 0)
+      const others = COLS.filter((c) => shows(c.id) && c.id !== 'name').reduce((sum, c, k, all) => sum + (cols.widths[c.id] ?? c.width) + (k === all.length - 1 ? 0 : 12), 0)
       setNameHeld(cols.widths.name ?? Math.max(NAME_MIN, Math.floor(room - others - 12)))
       setTimeout(() => { setResizing(true); setNameHeld(null); frame(() => setResizing(false)) }, 330)
     })
@@ -191,25 +346,18 @@ export function FileList({ nodes, place, way, grid, compact, picked, onPick, sor
 
   // ---- picking
   /** One's box ticked or not: it alone more or less, the others as they are */
-  const toggle = (id: string) => { const next = new Set(picked); if (next.has(id)) next.delete(id); else next.add(id); last.current = anchor.current = id; onPick(next) }
-  // (its tick shrinks away first, then the box fades: nothing goes at once at the end; on a phone, the boxes come in by opening their room
-  // when something's picked (held), the names sliding over, and go the same way)
+  const toggle = (id: string) => { const next = new Set(latest.current.picked); if (next.has(id)) next.delete(id); else next.add(id); last.current = anchor.current = id; onPick(next) }
   const any = picked.size > 0 || selecting
-  const box = (n: Item, className?: string) => (
-    <Checkbox data-pick-box checked={lit.has(n.id)} aria-label={n.name} onCheckedChange={() => toggle(n.id)} onPointerDown={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}
-      style={compact ? { width: any ? 16 : 0, marginRight: any ? 0 : -10, opacity: any ? 1 : 0, borderWidth: any ? undefined : 0 } : undefined}
-      className={cn('bg-card shrink-0 overflow-hidden', compact ? 'pick-box-room' : 'pick-box-fade opacity-0 group-hover/row:opacity-100 data-[state=checked]:opacity-100 [[data-any-picked]_&]:opacity-100', className)} />
-  )
   const allPicked = nodes.length > 0 && nodes.every((n) => picked.has(n.id))
   const latest = useRef({ picked, ids, onDrop, movable, selecting })
   useEffect(() => { latest.current = { picked, ids, onDrop, movable, selecting } })
   function pickByClick(e: { shiftKey: boolean; ctrlKey: boolean; metaKey: boolean }, id: string) {
     if (e.shiftKey && anchor.current && ids.includes(anchor.current)) {
       const [a, b] = [ids.indexOf(anchor.current), ids.indexOf(id)].sort((x, y) => x - y)
-      last.current = id
+      reveal.current = last.current = id
       return onPick(new Set([...(e.ctrlKey || e.metaKey ? picked : []), ...ids.slice(a!, b! + 1)]))
     }
-    last.current = anchor.current = id
+    reveal.current = last.current = anchor.current = id
     if (e.ctrlKey || e.metaKey) {
       const next = new Set(picked)
       if (next.has(id)) next.delete(id); else next.add(id)
@@ -219,7 +367,7 @@ export function FileList({ nodes, place, way, grid, compact, picked, onPick, sor
   }
   // (the arrows: up and down a list; in a grid, left and right too, and up and down a row's worth)
   function key(e: KeyboardEvent) {
-    const cells = grid ? [...(list.current?.querySelectorAll<HTMLElement>('[data-row]') ?? [])] : [], across = grid ? Math.max(1, cells.filter((c) => c.offsetTop === cells[0]?.offsetTop).length) : 1
+    const across = grid ? long()?.across() ?? 1 : 1
     const step = { ArrowDown: across, ArrowUp: -across, ...(grid && { ArrowRight: 1, ArrowLeft: -1 }), Home: -Infinity, End: Infinity, PageDown: 10, PageUp: -10 }[e.key]
     if (step === undefined || e.altKey || e.ctrlKey || e.metaKey) return // (Alt+↑: up a folder; the page's)
     // (the pick moves, and the list scrolls only as much as keeps it in sight: corecat's scroll area leaves a listbox's keys to it)
@@ -231,26 +379,26 @@ export function FileList({ nodes, place, way, grid, compact, picked, onPick, sor
       anchor.current = from
       onPick(new Set(ids.slice(a!, b! + 1)))
     } else { anchor.current = to; onPick(new Set([to])) }
-    last.current = to
+    reveal.current = last.current = to
   }
   // (one picked from elsewhere (a favourite, a path typed): the keys go on from it)
-  useEffect(() => { if (picked.size === 1) { const [id] = picked; if (id !== last.current) last.current = anchor.current = id! } }, [picked])
-  useEffect(() => { if (last.current) list.current?.querySelector(`[data-item="${CSS.escape(last.current)}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest' }) }, [picked])
+  useEffect(() => { if (picked.size === 1) { const [id] = picked; if (id !== last.current) reveal.current = last.current = anchor.current = id! } }, [picked])
+  // (the one picked by a click, a key or from elsewhere is brought into sight; not for a box drawn or all picked: the list stays there)
+  useEffect(() => { const id = reveal.current; reveal.current = null; if (id) queueMicrotask(() => long()?.show(id)) }, [picked])
 
   // Dragged over from where there are none: those it covers picked (with Ctrl, besides those already); only clicked there: none. While
-  // the box is drawn, only it and what it covers change (`drawn`, this list's own): what's picked, and all that hangs on it (the boxes
+  // the box is drawn, only it and what it covers change (`lit`, this list's own): what's picked, and all that hangs on it (the boxes
   // to tick, the heading's, what's looked at), changes once, as it's let go. Escape: as it was
   function sweep(e: PointerEvent) {
     const box = list.current, area = e.currentTarget as HTMLElement
     if (!box) return
     const r0 = box.getBoundingClientRect(), from = { x: e.clientX - r0.left, y: e.clientY - r0.top }, before = e.ctrlKey || e.metaKey ? [...picked] : []
-    const items = [...box.querySelectorAll<HTMLElement>('[data-item]')]
     const pointer = e.pointerId
-    let hit: string[] = [], said = '', dropped = false, boxed: (cancelled?: boolean) => void = () => {}
+    let hit: string[] = [], said = '', dropped = false, downward = true, boxed: (cancelled?: boolean) => void = () => {}
     press(e, { // (Escape is its own: ended with nothing dropped)
       slack: 4, scroller: box.closest<HTMLElement>('[data-scroller]'),
       click: () => { if (!(e.target as Element).closest('[data-item]')) onPick(new Set()) },
-      start: () => { boxed = startBoxing(pointer); getSelection()?.removeAllRanges() },
+      start: () => { boxing.current = true; boxed = startBoxing(pointer); getSelection()?.removeAllRanges() },
       move: ({ x, y }) => {
         // (from where it was pressed, in the list, which may have been scrolled since)
         const r = box.getBoundingClientRect(), at = { x: r.left + from.x, y: r.top + from.y }, over = area.getBoundingClientRect()
@@ -259,12 +407,14 @@ export function FileList({ nodes, place, way, grid, compact, picked, onPick, sor
         if (as === said) return
         said = as
         setBand(now)
-        hit = items.filter((it) => { const b = it.getBoundingClientRect(); return b.bottom > top && b.top < bottom && (!grid || (b.right > left && b.left < right)) }).map((it) => it.dataset.item!)
-        const next = new Set([...before, ...hit])
-        setDrawn((was) => (was && was.size === next.size && [...next].every((id) => was.has(id)) ? was : next))
+        // (those out of sight too, which have left the page but for their room)
+        downward = y >= at.y
+        hit = long()?.meeting({ top, bottom, left: grid ? left : -Infinity, right: grid ? right : Infinity }) ?? []
+        lit.set(new Set([...before, ...hit]))
       },
-      drop: () => { dropped = true; if (hit[0]) anchor.current = hit[0]; onPick(new Set([...before, ...hit])) },
-      end: () => { setBand(null); setDrawn(null); boxed(!dropped) },
+      // (the keys go on from the end the pointer's at)
+      drop: () => { dropped = true; if (hit[0]) { anchor.current = downward ? hit[0] : hit.at(-1)!; last.current = downward ? hit.at(-1)! : hit[0] } onPick(new Set([...before, ...hit])) },
+      end: () => { setBand(null); boxing.current = false; if (!dropped) lit.set(latest.current.picked); boxed(!dropped) },
     })
   }
   // A row pressed: clicked, it's picked; dragged, those picked (it among them) are carried, to a folder or the trash
@@ -282,8 +432,7 @@ export function FileList({ nodes, place, way, grid, compact, picked, onPick, sor
       return { kind: 'nodes', ids: going }
     }, {
       label: t('dragging'), count: () => going.length, scroller: box.closest<HTMLElement>('[data-scroller]'), click: () => pickByClick(e, id),
-      carry: () => [...box.querySelectorAll<HTMLElement>('[data-row]:not(.corecat-lifted)')].filter((row) => going.includes(row.dataset.row!)).sort((a, b) => Number(b.dataset.row === id) - Number(a.dataset.row === id))
-        .map((row) => { row.style.removeProperty('opacity'); return row }),
+      carry: () => { const all = new Set(going); return [...box.querySelectorAll<HTMLElement>('[data-row]:not(.corecat-lifted, [data-leaving])')].filter((row) => all.has(row.dataset.row!)).sort((a, b) => Number(b.dataset.row === id) - Number(a.dataset.row === id)) },
     })
   }
   // A finger (a phone, a narrow window): held a moment, it's picked (and from then each tap picks or unpicks one); tapped, it's gone
@@ -337,87 +486,14 @@ export function FileList({ nodes, place, way, grid, compact, picked, onPick, sor
       </div>
     )
   }
-  const marks = (n: Item) => (
-    <>
-      {isStarred(n) && <Star data-mark="star" className="fill-primary/80 text-primary/80 size-3.5 shrink-0" aria-label={t('star')} />}
-      {n.linked && <Link2 data-mark="link" className="text-primary/75 size-3.5 shrink-0" aria-label={t('hasLink')} />}
-      {n.shared && <Users data-mark="shared" className="text-primary/75 size-3.5 shrink-0" aria-label={t('isShared')} />}
-      {n.locked && <Lock className="text-muted-foreground size-3.5 shrink-0" aria-label={t('locked')} />}
-    </>
-  )
-  const cell = (c: (typeof COLS)[number], n: Item): ReactNode => {
-    const dash = <span className="text-muted-foreground/60">-</span>
-    switch (c.id) {
-      case 'name': return (
-        <span className="flex min-w-0 flex-1 items-center gap-2.5">
-          {box(n)}
-          <IconOf n={n} className="size-4 shrink-0" />
-          <FadeText className={cn('min-w-0 pr-1', n.hidden && 'text-muted-foreground italic')}>{n.name}</FadeText>
-          {marks(n)}
-        </span>
-      )
-      case 'size': return <span className="text-muted-foreground text-xs tabular-nums">{sizeOf(n) ?? dash}</span>
-      case 'type': return <span className="text-muted-foreground truncate text-xs">{typeOf(n)}</span>
-      case 'changed': return <span className="text-muted-foreground truncate text-xs tabular-nums">{when(n.trashed ?? n.changed)}</span>
-      case 'made': return <span className="text-muted-foreground truncate text-xs tabular-nums">{when(n.made)}</span>
-      case 'from': return <span className="text-muted-foreground truncate text-xs">{n.from ?? dash}</span>
-    }
-  }
-  const rowClass = (on: boolean) => cn('data-[drop-into]:bg-primary/15 data-[drop-into]:ring-primary/50 mx-1.5 cursor-default rounded-md py-1.5 pl-2.5 text-sm transition-[background-color,box-shadow,opacity] duration-200 select-none data-[drop-into]:ring-2',
-    compact ? 'flex items-center gap-2.5 py-2.5 pr-2.5' : 'grid items-center pr-[62px]', on ? 'bg-selected' : 'hover:bg-accent/60')
   // (double-clicked: a folder gone into, a file downloaded; a finger's taps are touch()'s)
-  const doubled = (n: Item) => { if (!compact) (n.kind === 'folder' ? onOpen : onDownload)(n) }
+  const does = useRef<Look['does']['current']>(null!)
+  does.current = { toggle, grab, doubled: (n) => { if (!compact) (n.kind === 'folder' ? onOpen : onDownload)(n) }, menu: (id) => menu(new Set([id])).flat() }
+  // (the same one while nothing in it changes: the rows are drawn again as it does)
+  const look = useMemo((): Look => ({ compact, movable, resizing, any: compact && any, finding, shown, template, cellStyle, lit, does }),
+    [compact, movable, resizing, compact && any, finding, JSON.stringify(template), shown.map((c) => `${c.id}${fading.get(c.id) ?? ''}`).join(), lastCol, currentLang(), new Date().toDateString()])
 
-  const row = (n: Item) => {
-    const on = lit.has(n.id)
-    return (
-      <motion.div key={n.id} data-row={n.id} layout={moving ? false : 'position'} {...COME} exit={moving ? DROPPED : GONE} className="overflow-hidden" transition={{ ...transitions.base, layout: transitions.base }}>
-        <div data-item={n.id} data-name={n.name} data-kind={n.kind} data-drop={n.kind === 'folder' && movable ? `folder ${n.id}` : undefined} role="option" aria-selected={on}
-          onPointerDown={(e) => grab(e, n.id)} onDoubleClick={() => doubled(n)} onContextMenu={(e) => { if (compact) e.preventDefault() }}
-          data-easing={!resizing || undefined} style={template} className={cn('group/row', rowClass(on))}>
-          {compact ? (
-            <>
-              {box(n)}
-              <IconOf n={n} className="size-5 shrink-0" />
-              <span className="grid min-w-0 flex-1 gap-0.5">
-                <span className="flex min-w-0 items-center gap-1.5"><FadeText className="font-medium">{n.name}</FadeText>{marks(n)}</span>
-                <span className="text-muted-foreground truncate text-xs">{[sizeOf(n) ?? '', when(n.trashed ?? n.changed), n.from ? t('sharedBy', { name: n.from }) : ''].filter(Boolean).join(' · ')}</span>
-              </span>
-              {/* (its menu, a press away: what a right click gives elsewhere; gone while picking) */}
-              <span onPointerDown={(e) => e.stopPropagation()} className={cn('-my-1 -mr-1.5 shrink-0 transition-opacity duration-200', any && 'pointer-events-none opacity-0')}>
-                <ButtonMenu label={n.name} items={menu(new Set([n.id])).flat()}>
-                  <button type="button" data-row-menu aria-label={t('more')} className="text-muted-foreground active:bg-accent grid size-9 place-items-center rounded-md"><MoreVertical className="size-4" /></button>
-                </ButtonMenu>
-              </span>
-            </>
-          ) : shown.map((c) => <span key={c.id} data-cell={c.id} style={cellStyle(c)} className="flex min-w-0 overflow-hidden">{cell(c, n)}</span>)}
-        </div>
-      </motion.div>
-    )
-  }
-  const card = (n: Item) => {
-    const on = lit.has(n.id)
-    return (
-      <motion.div key={n.id} data-row={n.id} layout={moving ? false : 'position'} initial={{ opacity: 0, scale: 0.94 }} animate={{ opacity: 1, scale: 1 }} exit={moving ? { opacity: 0, transition: { duration: 0 } } : { opacity: 0, scale: 0.9 }} transition={{ ...transitions.base, layout: transitions.base }} className="w-[148px]">
-        <div data-item={n.id} data-name={n.name} data-kind={n.kind} data-drop={n.kind === 'folder' && movable ? `folder ${n.id}` : undefined} role="option" aria-selected={on}
-          onPointerDown={(e) => grab(e, n.id)} onDoubleClick={() => doubled(n)} onContextMenu={(e) => { if (compact) e.preventDefault() }}
-          className={cn('group/row data-[drop-into]:bg-primary/15 data-[drop-into]:ring-primary/50 flex cursor-default flex-col gap-1 rounded-lg p-2 transition-[background-color,box-shadow] duration-200 select-none data-[drop-into]:ring-2', on ? 'bg-selected' : 'hover:bg-accent/60')}>
-          {/* (its picture: a preview where there's one, on a card of its own; else its kind's, drawn in lines, on nothing) */}
-          <span data-card={n.kind} className="relative grid aspect-[4/3] place-items-center">
-            {n.kind === 'folder' ? <Folder className="text-primary size-14 stroke-[1.25]" /> : <Thumb n={n} fill={compact} />}
-            <span className="absolute top-0.5 right-0.5 flex items-center gap-1">{marks(n)}</span>
-            {box(n, 'absolute top-0.5 left-0.5')}
-          </span>
-          <span className="flex min-w-0 flex-col items-center px-0.5">
-            <span className={cn('w-full truncate text-center text-xs font-medium', n.hidden && 'text-muted-foreground italic')} title={n.name}>{n.name}</span>
-            <span className="text-muted-foreground w-full truncate text-center text-[11px] tabular-nums">{n.kind === 'file' ? sizeOf(n) : [sizeOf(n) ?? '', n.from ? t('sharedBy', { name: n.from }) : ''].filter(Boolean).join(' · ') || t('folder')}</span>
-          </span>
-        </div>
-      </motion.div>
-    )
-  }
-
-  const columnsMenu = COLS.filter((c) => c.id !== 'name').map((c) => ({ label: t(c.label), icon: cols.shown.includes(c.id) ? Check : () => <span className="size-4" />, run: () => toggleColumn(c.id) }))
+  const columnsMenu = COLS.filter((c) => c.id !== 'name' && c.id !== 'where').map((c) => ({ label: t(c.label), icon: cols.shown.includes(c.id) ? Check : () => <span className="size-4" />, run: () => toggleColumn(c.id) }))
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <AnimatePresence initial={false}>
@@ -447,13 +523,12 @@ export function FileList({ nodes, place, way, grid, compact, picked, onPick, sor
           onPointerDown={(e) => { if (e.button === 0 && !(e.target as Element).closest('[data-item], button, input, [data-scroll-thumb]')) sweep(e) }}
         >
           <AnimatePresence mode="popLayout" initial={false} custom={way}>
-            <Place key={`${place} ${grid ? 'grid' : 'list'}`} way={way}>
+            <Place key={at$} way={way}>
               {error ?? (nodes.length ? (
                 <ScrollArea className="flex-1" label={t('files')}>
                   <div role="listbox" aria-multiselectable aria-label={t('files')} tabIndex={0} onKeyDown={key} data-any-picked={any || undefined}
                     className={cn('relative min-h-full pt-1 pb-16 outline-none', grid ? 'grid grid-cols-[repeat(auto-fill,148px)] content-start justify-between gap-x-2 gap-y-1 px-4 pt-3' : 'flex flex-col')}>
-                    {/* (in a grid, one going leaves its place at once, those after gliding into it as it fades) */}
-                    <AnimatePresence initial={false} mode={grid ? 'popLayout' : 'sync'}>{nodes.map((n) => (grid ? card(n) : row(n)))}</AnimatePresence>
+                    <RowLook value={look}><Rows nodes={nodes} grid={grid} compact={compact} movable={movable} still={moving} at={at$} longs={longs} /></RowLook>
                   </div>
                 </ScrollArea>
               ) : empty)}
@@ -476,12 +551,18 @@ function Place({ way, children, ref }: { way: Way; children: ReactNode; ref?: Re
   )
 }
 
+/** The pictures of cards already shown in this page, by their version */
+const seenPics = new Map<string, string>()
 /** A card's picture: a picture's own (read through the hub), else its kind's */
 function Thumb({ n, fill }: { n: Item; /** (a phone: the whole room, cut round its middle) */ fill?: boolean }) {
-  const [src, setSrc] = useState<string | null>(null), [video, setVideo] = useState<string | null>(null), [shownOk, setShownOk] = useState(false)
+  // (seen before, scrolled out of sight and back: it's there at once, not its kind's and a fade again)
+  const of = `${n.id} ${n.object ?? n.changed}`, was = !n.locked ? seenPics.get(of) : undefined
+  const [src, setSrc] = useState<string | null>(was ?? null), [video, setVideo] = useState<string | null>(null), [shownOk, setShownOk] = useState(!!was)
   useEffect(() => {
     let on = true
-    setShownOk(false)
+    const kept = !n.locked ? seenPics.get(of) : undefined
+    if (kept) { setSrc(kept); setShownOk(true); return }
+    setSrc(null); setShownOk(false)
     if (!n.locked && shownAs(n) === 'video') void previewUrl(n).then((u) => { if (on) setVideo(`${u}#t=0.5`) }, () => {})
     else void thumbOf(n)?.then((s) => { if (on) setSrc(s) })
     return () => { on = false }
@@ -500,7 +581,7 @@ function Thumb({ n, fill }: { n: Item; /** (a phone: the whole room, cut round i
       {(src || video) && (
         // (in the same room as an icon has, as an OS shows them: all of it, in its own shape, never cut; on a phone, the card filled)
         <motion.span initial={false} animate={{ opacity: shownOk ? 1 : 0 }} transition={transitions.base} className={cn('absolute inset-0 grid place-items-center', fill && 'overflow-hidden rounded-md')} data-thumb={fill ? 'fill' : 'fit'}>
-          {src ? <img src={src} alt="" draggable={false} onLoad={() => setShownOk(true)} className={cn('bg-card rounded-md border shadow-xs', fill ? 'absolute inset-0 size-full object-cover object-center' : 'max-h-[84px] max-w-[84px] object-contain')} />
+          {src ? <img src={src} alt="" draggable={false} decoding="sync" onLoad={() => { seenPics.set(of, src); setShownOk(true) }} onError={() => { seenPics.delete(of); setShownOk(false) }} className={cn('bg-card rounded-md border shadow-xs', fill ? 'absolute inset-0 size-full object-cover object-center' : 'max-h-[84px] max-w-[84px] object-contain')} />
             : <video src={video!} muted playsInline preload="metadata" onLoadedData={() => setShownOk(true)} className={cn('pointer-events-none rounded-md border shadow-xs', fill ? 'absolute inset-0 size-full object-cover object-center' : 'max-h-[84px] max-w-[84px] object-contain')} />}
         </motion.span>
       )}
@@ -523,7 +604,7 @@ function fittedWidths(nodes: Item[], ids: Col[], room: number): Partial<Record<C
     for (const n of some) {
       const w = id === 'name' ? textWidth(n.name, '14px') + 26 + (n.locked ? 20 : 0) + (isStarred(n) ? 20 : 0) + (n.linked ? 20 : 0)
         : id === 'size' ? textWidth(sizeOf(n) ?? '-', '12px') : id === 'type' ? textWidth(typeOf(n), '12px')
-        : id === 'changed' ? textWidth(when(n.trashed ?? n.changed), '12px') : id === 'made' ? textWidth(when(n.made), '12px') : textWidth(n.from ?? '-', '12px')
+        : id === 'changed' ? textWidth(when(n.trashed ?? n.changed), '12px') : id === 'made' ? textWidth(when(n.made), '12px') : id === 'where' ? textWidth(placeText(n), '12px') : textWidth(n.from ?? '-', '12px')
       if (w > most) most = w
     }
     wants.push({ id, min: c.min, most: Math.ceil(most + (id === 'name' ? 22 : 4)) })
