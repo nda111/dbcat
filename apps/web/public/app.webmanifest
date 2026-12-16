@@ -1,0 +1,10 @@
+{
+  "name": "dbcat",
+  "short_name": "dbcat",
+  "description": "Your files on your own server, and every app's, in one place",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#1d5fbf",
+  "icons": [{ "src": "icons/logo.svg", "sizes": "any", "type": "image/svg+xml" }]
+}

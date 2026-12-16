@@ -1,0 +1,26 @@
+# The development environment only (nothing here is shipped): `uv sync` puts Node.js, npm, the browser tests' Playwright, corecat's
+# server and dbcat's plugin (apps/plugin, installed editable) in .venv. The app itself is in apps/ (see package.json).
+[project]
+name = "dbcat-dev"
+version = "0.0.0"
+requires-python = ">=3.12"
+dependencies = []
+
+[dependency-groups]
+dev = [
+    "nodejs-wheel>=24,<25",
+    "playwright",
+    "httpx>=0.28,<1",
+    "corecat-server>=1.6.0.dev0",
+    "dbcat-server",
+]
+
+[tool.uv]
+package = false
+# (corecat 1.6.0 is a dev version, beside it, until it is released)
+prerelease = "if-necessary"
+
+# (corecat's server: beside it while 2.0 is made; at release, its GitHub release file)
+[tool.uv.sources]
+corecat-server = { path = "../corecat/server", editable = true }
+dbcat-server = { path = "apps/plugin", editable = true }

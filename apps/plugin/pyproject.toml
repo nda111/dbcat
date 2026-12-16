@@ -1,0 +1,32 @@
+# dbcat-server: dbcat's plugin for the CSW Studio server (corecat-server; hubcat-server bundles it). dbcat is the files app: it has
+# no data of its own, only the server's storage (corecat 1.6), all of an account's (App(drive=True)); and its pages, for a server's
+# own site.
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "dbcat-server"
+dynamic = ["version"]
+description = "dbcat's plugin for the CSW Studio server: the files app, over the server's storage, and dbcat's pages for a server's own site"
+license = "AGPL-3.0-only"
+requires-python = ">=3.11"
+dependencies = ["corecat-server>=1.6.0.dev0,<2"]  # (in step with plugin.py's App(corecat=...))
+
+[project.urls]
+Homepage = "https://dbcat.ghyeok.com"
+Source = "https://github.com/nda111/dbcat"
+
+[project.entry-points.'corecat.apps']
+dbcat = 'dbcat_server.plugin:app'
+
+# (the repository's one version, in its root package.json)
+[tool.hatch.version]
+path = "../../package.json"
+pattern = '"version":\s*"(?P<version>[^"]+)"'
+
+[tool.hatch.build.targets.wheel]
+packages = ["dbcat_server"]
+
+# (dbcat's build, apps/web/dist, in the wheel as dbcat_server/web: see hatch_build.py)
+[tool.hatch.build.targets.wheel.hooks.custom]

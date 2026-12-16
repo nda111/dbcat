@@ -1,0 +1,31 @@
+{
+  "name": "@dbcat/web",
+  "version": "1.0.0-dev.12",
+  "license": "AGPL-3.0-only",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "build:test": "DBCAT_TEST=1 vite build --outDir dist-test",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@corecat/client": "file:../../../corecat/client",
+    "@corecat/ui": "file:../../../corecat/ui",
+    "cn": "^0.5.2",
+    "lucide-react": "^1.88.0",
+    "motion": "^15.0.1",
+    "pdfjs-dist": "^6.5.438",
+    "radix-ui": "^1.8.3",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "sonner": "^2.0.8"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "@vitejs/plugin-react": "^6.3.1",
+    "vite": "^8.4.1"
+  }
+}

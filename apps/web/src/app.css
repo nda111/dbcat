@@ -1,0 +1,29 @@
+@import "@corecat/ui/styles.css";
+@import "@corecat/ui/themes/dbcat.css";
+
+/* What scrolls without a ScrollArea: as slim, and in the same colour */
+@layer base { * { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--muted-foreground) 40%, transparent) transparent; } }
+html, body { overscroll-behavior: none; }
+
+/* Something dragged by the pointer (corecat's drag; or a box drawn to pick): no text is selected on the way */
+.dragging, .dragging *, :root[data-dragging], :root[data-dragging] * { user-select: none !important; cursor: grabbing !important; }
+/* A box drawn to pick: what it covers shows it at once (fades would pile up as the pointer wanders) */
+:root[data-boxing], :root[data-boxing] * { user-select: none !important; }
+:root[data-boxing] [data-item], :root[data-boxing] [data-item] * { transition-duration: 0s !important; transition-delay: 0s !important; }
+/* The columns going to their widths (fitted, shown or hidden, a double click on an edge): not while one is widened by hand */
+[data-easing] { transition: grid-template-columns .28s cubic-bezier(.22, 1, .36, 1), background-color .2s, box-shadow .2s, opacity .2s, scale .15s; }
+/* A name too long for its room fades out at its end, rather than three dots */
+.fades-out { overflow: hidden; white-space: nowrap; }
+.fades-out[data-over] { mask-image: linear-gradient(to right, black calc(100% - 24px), transparent); }
+/* The path at the top: those between its first and last, too long for the room, fade at both their ends (see Path) */
+.fades-mid[data-over] { mask-image: linear-gradient(to right, transparent, black 14px, black calc(100% - 14px), transparent); }
+/* A row's pick box: its tick shrinks away first, then the box fades (nothing goes at once at the end); on a phone, its room opens and
+   closes instead */
+.pick-box-fade { transition: opacity .3s ease .08s, background-color .2s, border-color .2s; }
+.pick-box-fade[data-state=checked], .group\/row:hover .pick-box-fade { transition-delay: 0s; }
+.pick-box-room { transition: width .25s cubic-bezier(.22, 1, .36, 1), margin .25s cubic-bezier(.22, 1, .36, 1), opacity .2s, border-width .25s, background-color .2s, border-color .2s; }
+/* The path going to its field: its names leave at once (they glide on in the field), its arrows fade */
+#crumbs[data-gone] { pointer-events: none; }
+#crumbs[data-gone] [data-crumb-label], .path-field[data-gone] [data-crumb-label] { opacity: 0; }
+#crumbs [data-sep] { transition: opacity .2s ease-out; }
+#crumbs[data-gone] [data-sep] { opacity: 0; }

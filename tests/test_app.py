@@ -1,0 +1,805 @@
+"""dbcat in Chromium, connected to a CSW Studio server the real way (as bibcat's tests): a corecat server with dbcat's plugin (this
+repo's .venv), and bibcat stood in for (an app with a space of its own); the hub, corecat's own test hub, built for
+http://hub.csw.localhost:<port> (it takes http://localhost:<any port> for dbcat). The page is told the hub's address in localStorage
+'dbcat:hub' (src/hub.ts: only on localhost).
+- not connected: what dbcat is, and Connect; connected through the hub: My files, empty; the account's use
+- a folder made; files uploaded into it (picked, and dropped); opened (a new tab, straight from the server) and downloaded
+- renamed; moved to My files' top by the dialog; a copy made
+- bibcat's space: the PDF bibcat put there, at the side under Apps; moved into My files, bibcat still reads it
+- shared with another account, who sees it under Shared with me; a link made, opened by someone with no account
+- to the trash, restored, and deleted for good
+It builds its own (npm run build:test, into apps/web/dist-test): uv run python tests/test_app.py [folder for pictures]"""
+import functools, hashlib, http.server, json, os, pathlib, socket, subprocess, sys, tempfile, threading, time
+import httpx
+from playwright.sync_api import expect, sync_playwright
+
+# (no screen of anyone's: over SSH, DISPLAY is the laptop's, and once that's closed the browser waits on it and draws nothing)
+for name in ('DISPLAY', 'WAYLAND_DISPLAY'): os.environ.pop(name, None)
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+SHOTS = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else None
+CHROME = pathlib.Path.home() / '.cache/ms-playwright/chromium-1255/chrome-linux64/chrome'
+
+
+class Quiet(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *a): pass
+
+
+def free():
+    with socket.socket() as s:
+        s.bind(('127.0.0.1', 0)); return s.getsockname()[1]
+
+
+SERVER, HUB_PORT = free(), free()
+SRV, HUB = f'http://127.0.0.1:{SERVER}', f'http://hub.csw.localhost:{HUB_PORT}'
+PASSWORD = 'correct horse'
+failed = []
+
+
+def check(cond, msg):
+    print(('PASS ' if cond else 'FAIL ') + msg, flush=True)
+    if not cond:
+        failed.append(msg)
+
+
+env = {**os.environ, 'PATH': f"{ROOT / '.venv/bin'}:{os.environ['PATH']}"}
+hub_out = pathlib.Path(tempfile.mkdtemp(prefix='dbcat-hub-'))
+# (the test build: dist-test, which also takes a server and hub on this computer; never the one published)
+subprocess.run(['npm', 'run', 'build:test', '-w', '@dbcat/web'], cwd=ROOT, check=True, stdout=subprocess.DEVNULL, env={**os.environ, 'PATH': f"{ROOT / '.venv/bin'}:{os.environ['PATH']}"})
+subprocess.run(['node', 'node_modules/@corecat/client/test-hub/build.mjs', '--app', 'dbcat', '--out', str(hub_out)], cwd=ROOT, check=True, stdout=subprocess.DEVNULL, env=env)
+(hub_out / '_corecat').mkdir(); (hub_out / '_corecat/site.json').write_text('{}')
+hub_srv = http.server.ThreadingHTTPServer(('127.0.0.1', HUB_PORT), functools.partial(Quiet, directory=str(hub_out)))
+threading.Thread(target=hub_srv.serve_forever, daemon=True).start()
+web = http.server.ThreadingHTTPServer(('localhost', 0), functools.partial(Quiet, directory=ROOT / 'apps/web/dist-test'))
+threading.Thread(target=web.serve_forever, daemon=True).start()
+home = f'http://localhost:{web.server_port}/'
+
+data = tempfile.mkdtemp(prefix='dbcat-srv-')
+SERVE = f"""
+from corecat import App, config as C
+from corecat.server import create_app
+import dbcat_server.plugin as dbcat
+import uvicorn
+import corecat.core as K
+K.API_PER_MINUTE = 100_000  # (every browser of the test is one address)
+bibcat = App(name='bibcat', version='2.0.0')
+cfg = C.load({data!r}, port={SERVER}, hub_origins={HUB!r})
+uvicorn.run(create_app(cfg, apps=[dbcat.app, bibcat]), host='127.0.0.1', port={SERVER}, log_level='warning')
+"""
+server = subprocess.Popen([str(ROOT / '.venv/bin/python'), '-c', SERVE], cwd=str(ROOT),
+                          env={**env, 'CORECAT_NO_UPDATES': '1', 'CORECAT_NO_MDNS': '1', 'CORECAT_NO_TAILSCALE': '1', 'CORECAT_NO_DIALOG': '1'})
+try:
+    for _ in range(100):
+        try:
+            httpx.get(f'{SRV}/api/core/server'); break
+        except httpx.HTTPError:
+            time.sleep(.3)
+    boss = httpx.Client(base_url=SRV)
+    boss.post('/api/core/setup', json={'username': 'boss', 'password': PASSWORD})
+    boss.post('/api/core/login', json={'username': 'boss', 'password': PASSWORD})
+    boss.post('/api/core/admin/users', json={'username': 'ann', 'password': PASSWORD})
+    # (what bibcat put in its space: a PDF)
+    pdf = b'%PDF-1.4 a paper bibcat keeps\n' * 100
+    h = hashlib.sha256(pdf).hexdigest()
+    u = boss.post('/api/bibcat/store/uploads', json={'name': 'paper.pdf', 'size': len(pdf), 'type': 'application/pdf', 'blocks': [[h, len(pdf)]], 'sha256': h}).json()
+    boss.put(f"/api/bibcat/store/uploads/{u['upload']}/blocks/{h}", content=pdf, headers={'Content-Type': 'application/octet-stream'})
+    paper = boss.post(f"/api/bibcat/store/uploads/{u['upload']}/done", json={}).json()
+
+    files_dir = pathlib.Path(tempfile.mkdtemp(prefix='dbcat-files-'))
+    (files_dir / 'notes.txt').write_text('hello from dbcat\n')
+    (files_dir / 'big.bin').write_bytes(os.urandom(3 * 1024 * 1024 + 11))
+
+    p = sync_playwright().start()
+    browser = p.chromium.launch(executable_path=str(CHROME))
+
+    def browse(lang='en-US', scheme='light'):
+        ctx = browser.new_context(locale=lang, color_scheme=scheme, viewport={'width': 1200, 'height': 780}, accept_downloads=True)
+        ctx.add_init_script(f"if (location.href.startsWith({json.dumps(home)})) localStorage.setItem('dbcat:hub', {json.dumps(HUB)})")
+        page = ctx.new_page()
+        page.on('pageerror', lambda e: print(f'  [page error] {e} {(e.stack or "").splitlines()[1:3]}', flush=True))
+        page.goto(home)
+        return page
+
+    def connect(page, name):
+        page.click('#connect')
+        page.wait_for_url(lambda u: u.startswith(f'{HUB}/connect/')); page.wait_for_load_state('load')
+        page.fill('#server', SRV); page.click('button'); page.wait_for_url(lambda u: u.startswith(SRV), timeout=15_000)
+        page.wait_for_selector('#username', state='visible'); page.fill('#username', name); page.fill('#password', PASSWORD); page.keyboard.press('Enter')
+        page.wait_for_url(lambda u: u.startswith(f'{SRV}/connect?')); page.wait_for_selector('#go', state='visible'); page.click('#go')
+        page.wait_for_url(lambda u: u.startswith(home), timeout=15_000)
+
+    def shot(page, name):
+        if not SHOTS:
+            return
+        try:  # (a picture, for a person to look at: not what's tested)
+            page.bring_to_front(); page.screenshot(path=str(SHOTS / name))
+        except Exception as e:
+            print(f'  (no picture of {name}: {e})', flush=True)
+
+    def rows(page):
+        return page.locator('#list [data-place=here] [data-item]').evaluate_all('rs => rs.map(r => r.dataset.name)')
+
+    def row(page, name):
+        return page.locator(f'#list [data-place=here] [data-item][data-name="{name}"]')
+
+    def act(page, name, label):
+        row(page, name).click(button='right')
+        page.get_by_role('menuitem', name=label).click()
+
+    def menu_of(page, name):
+        row(page, name).click(button='right')
+        items = [x.strip() for x in page.get_by_role('menuitem').all_text_contents()]
+        page.keyboard.press('Escape')
+        return items
+
+    # ---------- not connected, then connected ----------
+    X = browse()
+    X.wait_for_selector('#welcome')
+    check('own server' in X.text_content('#welcome'), 'not connected: what dbcat is, and Connect')
+    X.wait_for_timeout(900); shot(X, 'welcome.png')
+    connect(X, 'boss')
+    X.wait_for_selector('#list-empty')
+    check(X.locator('#nav-files').text_content() == 'My files' and 'of 5' in X.text_content('#usage'), f"connected: My files, empty; the use ({X.text_content('#usage')})")
+
+    # ---------- a folder, files in it ----------
+    X.click('#new-folder'); X.fill('#dialog-name input', 'Papers'); X.keyboard.press('Enter')
+    X.wait_for_selector('#list [data-place=here] [data-item][data-name="Papers"]')
+    check(rows(X) == ['Papers'], 'a folder made')
+    X.dblclick('#list [data-place=here] [data-item][data-name="Papers"]')
+    X.wait_for_selector('#crumbs [data-crumb="Papers"]')
+    X.set_input_files('#upload-input', [str(files_dir / 'notes.txt'), str(files_dir / 'big.bin')])
+    X.wait_for_selector('#list [data-place=here] [data-item][data-name="big.bin"]', timeout=30_000)
+    X.wait_for_selector('#list [data-place=here] [data-item][data-name="notes.txt"]')
+    check(rows(X) == ['big.bin', 'notes.txt'] and X.locator('#uploads [data-stage=done]').count() == 2, f'two files uploaded into it, with progress ({rows(X)})')
+    shot(X, 'folder.png')
+    # (dropped)
+    X.evaluate("""() => { const dt = new DataTransfer(); dt.items.add(new File(['dropped!'], 'dropped.txt', { type: 'text/plain' }));
+                   const l = document.querySelector('#list'); for (const k of ['dragover', 'drop']) l.dispatchEvent(new DragEvent(k, { bubbles: true, cancelable: true, dataTransfer: dt })) }""")
+    X.wait_for_selector('#list [data-place=here] [data-item][data-name="dropped.txt"]')
+    check(True, 'a file dropped on the list: uploaded there')
+    # (opened: a new tab, straight from the server; downloaded)
+    with X.expect_download() as dl:
+        X.dblclick('#list [data-place=here] [data-item][data-name="notes.txt"]')
+    check(pathlib.Path(dl.value.path()).read_text() == 'hello from dbcat\n', 'double-clicked: downloaded (no tab left open)')
+    # (the quick look: Space; the arrows go on to the next, the panel following; Open, in a tab of its own)
+    row(X, 'big.bin').click(); X.keyboard.press('Space'); X.wait_for_selector('#quick-look')
+    check('BIN' in X.text_content('#quick-look'), 'Space: a quick look at the one picked (nothing to show: what it is)')
+    X.keyboard.press('ArrowDown'); X.wait_for_selector('#quick-look-text >> text=dropped!')
+    check(X.locator('#quick-look-name').last.text_content() == 'dropped.txt', 'the arrow: the next one, its text shown')
+    with X.context.expect_page() as tab:
+        X.click('#quick-look-open')
+    t = tab.value; t.wait_for_url(lambda u: u.startswith(SRV), timeout=10_000); t.wait_for_load_state()
+    check('dropped!' in t.content(), f'Open: in a tab of its own, straight from the server ({t.url[:50]}…)')
+    t.close()
+    X.locator('#list [role=listbox]').last.focus(); X.keyboard.press('Space'); X.wait_for_selector('#quick-look', state='detached')
+    check(True, 'and Space again: closed')
+    with X.expect_download() as dl:
+        act(X, 'big.bin', 'Download')
+    check(pathlib.Path(dl.value.path()).read_bytes() == (files_dir / 'big.bin').read_bytes() and dl.value.suggested_filename == 'big.bin', 'downloaded: the same bytes, its name')
+
+    # ---------- renamed, moved, copied ----------
+    act(X, 'notes.txt', 'Rename'); X.fill('#dialog-name input', 'read me.txt'); X.keyboard.press('Enter')
+    X.wait_for_selector('#list [data-place=here] [data-item][data-name="read me.txt"]')
+    check('notes.txt' not in rows(X), 'renamed')
+    act(X, 'read me.txt', 'Move to…')
+    X.wait_for_selector('#drive-pick'); X.locator('#drive-pick button', has_text='My files').first.click(); X.wait_for_timeout(400)
+    X.click('#drive-pick-ok')
+    X.wait_for_selector('#list [data-place=here] [data-item][data-name="read me.txt"]', state='detached')
+    X.click('#crumbs button >> nth=0')
+    X.wait_for_selector('#list [data-place=here] [data-item][data-name="read me.txt"]')
+    check(rows(X) == ['Papers', 'read me.txt'], f"moved to My files' top ({rows(X)})")
+    act(X, 'read me.txt', 'Make a copy')
+    X.wait_for_selector('#list [data-place=here] [data-item][data-name="read me (2).txt"]')
+    check(True, 'a copy made beside it')
+
+    def crumb_gone(page, name):  # (gone from sight: faded out, whether or not it's left the page yet)
+        page.wait_for_function("n => ![...document.querySelectorAll('#crumbs [data-crumb]')].some(b => b.dataset.crumb === n && +getComputedStyle(b.closest('span')).opacity > 0.05)", arg=name)
+    def drag_to(page, src, dst):
+        a, b = src.bounding_box(), dst.bounding_box()
+        page.mouse.move(a['x'] + 90, a['y'] + a['height'] / 2); page.mouse.down()
+        page.mouse.move(a['x'] + 100, a['y'] + a['height'] / 2 + 8, steps=4)
+        page.mouse.move(b['x'] + 40, b['y'] + b['height'] / 2, steps=12); page.wait_for_timeout(150); page.mouse.up()
+    # ---------- the list: its keys, the path, Back, sorting, columns, the grid, dragging, the language ----------
+    row(X, 'read me.txt').click()
+    X.keyboard.press('F2'); X.wait_for_selector('#dialog-name')
+    check(X.input_value('#dialog-name input') == 'read me.txt', 'F2 on the one picked: renaming it')
+    X.fill('#dialog-name input', 'renamed.txt'); X.keyboard.press('Enter'); X.wait_for_selector('#dialog-name', state='detached')
+    X.wait_for_selector('#list [data-place=here] [data-item][data-name="renamed.txt"]')
+    X.keyboard.press('Control+z'); X.wait_for_selector('#list [data-place=here] [data-item][data-name="read me.txt"]')
+    check(X.locator('#redo:not([disabled])').count() == 1, 'Ctrl+Z: the rename undone')
+    X.keyboard.press('Control+Shift+z'); X.wait_for_selector('#list [data-place=here] [data-item][data-name="renamed.txt"]')
+    X.click('#undo'); X.wait_for_selector('#list [data-place=here] [data-item][data-name="read me.txt"]')
+    check(True, 'and done again (Ctrl+Shift+Z), and undone by the button')
+    X.click('#pick-all')
+    check(X.locator('#list [data-place=here] [data-item][aria-selected=true]').count() == len(rows(X)), 'the box at the head: all picked')
+    X.click('#pick-all')
+    check(X.locator('#list [data-place=here] [data-item][aria-selected=true]').count() == 0, 'and none')
+    X.evaluate("() => { window.glides = 0; const a = Element.prototype.animate; Element.prototype.animate = function (...x) { if (this.dataset?.word) window.glides++; return a.apply(this, x) } }")
+    X.keyboard.press('Control+l'); X.wait_for_selector('#path-field'); into = X.evaluate('() => window.glides')
+    X.keyboard.press('Escape'); X.wait_for_selector('#crumbs:not([data-gone])'); X.wait_for_timeout(400)
+    check(into >= 1 and X.evaluate('() => window.glides') > into, 'the path and its field: each name glides into the other, both ways')
+    X.keyboard.press('Control+l'); X.wait_for_selector('#path-field')
+    X.wait_for_function("() => document.querySelector('#path-field')?.value")
+    check(X.input_value('#path-field') == '/My files', f"Ctrl+L: the path, to write over ({X.input_value('#path-field')})")
+    X.fill('#path-field', '/my files/papers/big.bin'); X.keyboard.press('Enter')
+    X.wait_for_selector('#crumbs [data-crumb="Papers"]'); X.wait_for_selector('#list [data-place=here] [data-item][data-name="big.bin"][aria-selected=true]')
+    check(True, 'a path typed: gone there, the file at its end picked')
+    mouse = "b => { for (const k of ['mousedown', 'mouseup']) window.dispatchEvent(new MouseEvent(k, { button: b, bubbles: true })) }"
+    X.evaluate(mouse, 3); X.wait_for_selector('#list [data-place=here] [data-item][data-name="read me.txt"]')
+    crumb_gone(X, 'Papers')
+    check(True, "the mouse's Back: where it was")
+    X.evaluate(mouse, 4); X.wait_for_selector('#list [data-place=here] [data-item][data-name="big.bin"]')
+    check(True, "and Forward")
+    X.click('#columns [data-sort=size]'); X.click('#columns [data-sort=size]')
+    X.wait_for_function("() => [...document.querySelectorAll('#list [data-place=here] [data-item]')].map(r => r.dataset.name).join() === 'dropped.txt,big.bin'")
+    check(X.locator('#columns [data-col=size] [data-arrow=up]').count() == 1, 'sorted by size, smallest first (its arrow turned)')
+    X.click('#columns [data-sort=name]')
+    X.click('#columns-menu'); X.get_by_role('menuitem', name='Created').click()
+    X.wait_for_selector('#columns [data-col=made]')
+    check(True, 'a column chosen: Created')
+    X.click('#view'); X.wait_for_selector('#list [data-place=here] [role=listbox].grid')
+    check(X.locator('#list [data-place=here] [data-item]').count() == 2, 'shown as a grid')
+    shot(X, 'grid.png')
+    X.click('#view'); X.wait_for_selector('#list [data-place=here] [role=listbox].flex')
+    drag_to(X, row(X, 'dropped.txt'), X.locator('#crumbs [data-crumb="My files"]'))
+    X.wait_for_selector('#list [data-place=here] [data-item][data-name="dropped.txt"]', state='detached')
+    check(rows(X) == ['big.bin'], f'dragged onto a folder in the path: moved there ({rows(X)})')
+    X.keyboard.press('Control+z'); X.wait_for_selector('#list [data-place=here] [data-item][data-name="dropped.txt"]')
+    check(True, 'and the move undone')
+    X.keyboard.press('Backspace'); X.wait_for_selector('#list [data-place=here] [data-item][data-name="read me (2).txt"]')
+    crumb_gone(X, 'Papers')
+    check(True, 'Backspace: up')
+    # (a picture's small copy, made by the server, in the grid)
+    import struct, zlib
+    def png(w, h):
+        raw = b''.join(b'\x00' + bytes([200, 60, 60]) * w for _ in range(h))
+        chunk = lambda t, d: struct.pack('>I', len(d)) + t + d + struct.pack('>I', zlib.crc32(t + d) & 0xffffffff)
+        return b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 2, 0, 0, 0)) + chunk(b'IDAT', zlib.compress(raw)) + chunk(b'IEND', b'')
+    (files_dir / 'pic.png').write_bytes(png(64, 48))
+    X.set_input_files('#upload-input', str(files_dir / 'pic.png')); X.wait_for_selector('#list [data-place=here] [data-item][data-name="pic.png"]')
+    X.click('#view'); X.wait_for_selector('#list [data-place=here] [role=listbox].grid')
+    for _ in range(20):
+        if X.locator('#list [data-place=here] [data-name="pic.png"] img[src*="thumb=1"]').count(): break
+        X.wait_for_timeout(1000); X.click('#refresh')
+    check(X.locator('#list [data-place=here] [data-name="pic.png"] img[src*="thumb=1"]').count() == 1, "the grid: a picture shown small, the server's own copy")
+    shot(X, 'grid-thumb.png')
+    X.click('#view'); X.wait_for_selector('#list [data-place=here] [role=listbox].flex'); X.wait_for_timeout(500)
+    # (a zip's contents, as a tree, from its list alone; a picture's facts; where the panel opens)
+    import zipfile
+    with zipfile.ZipFile(files_dir / 'stuff.zip', 'w') as z:
+        z.writestr('docs/readme.txt', 'x' * 50); z.writestr('docs/한글 이름.txt', 'y'); z.writestr('top.txt', 'z')
+    X.set_input_files('#upload-input', str(files_dir / 'stuff.zip')); X.wait_for_selector('#list [data-place=here] [data-item][data-name="stuff.zip"]'); X.wait_for_timeout(400)
+    row(X, 'stuff.zip').click(); X.keyboard.press('Space'); X.wait_for_selector('#quick-look-zip [data-zip="docs/한글 이름.txt"]')
+    check(X.locator('#quick-look-zip [data-zip]').count() == 4, 'a zip looked at: its contents as a tree (its folder opened, Korean names read)')
+    X.keyboard.press('i'); X.wait_for_selector('#quick-look-facts >> text=Files and folders')
+    X.keyboard.press('Space'); X.wait_for_selector('#quick-look', state='detached')
+    row(X, 'pic.png').click(); X.keyboard.press('i'); X.wait_for_selector('#quick-look-facts >> text=64 × 48')
+    about = X.text_content('#quick-look-about')
+    check('My files' in about and 'Dimensions' in about and 'SHA-256' in about, 'I: what it is (where, size, dates, its dimensions…)')
+    X.keyboard.press('Escape'); X.wait_for_selector('#quick-look', state='detached')
+    row(X, 'Papers').click(); X.keyboard.press('Space'); X.wait_for_selector('#quick-look')
+    at_once = X.locator('#quick-look').bounding_box(); X.wait_for_timeout(600); settled = X.locator('#quick-look').bounding_box()
+    papers = row(X, 'Papers').bounding_box()
+    check(abs(at_once['x'] - settled['x']) < 12 and abs(settled['y'] - (papers['y'] - 6)) < 40 or settled['y'] <= 13, f"it opens at its own file's place, not sliding from the last ({at_once['x']:.0f}→{settled['x']:.0f}, y {settled['y']:.0f} by {papers['y']:.0f})")
+    shot(X, 'quick-look-list.png')
+    X.keyboard.press('Escape'); X.wait_for_selector('#quick-look', state='detached'); pick_none = X.keyboard.press('Escape')
+    drag_to(X, row(X, 'read me (2).txt'), row(X, 'Papers'))
+    X.wait_for_selector('#list [data-place=here] [data-item][data-name="read me (2).txt"]', state='detached')
+    X.dblclick('#list [data-place=here] [data-item][data-name="Papers"]'); X.wait_for_selector('#list [data-place=here] [data-item][data-name="read me (2).txt"]')
+    check(True, 'dragged onto a folder: moved into it')
+    drag_to(X, row(X, 'read me (2).txt'), X.locator('#nav-files'))
+    X.wait_for_selector('#list [data-place=here] [data-item][data-name="read me (2).txt"]', state='detached')
+    X.keyboard.press('Alt+ArrowUp'); X.wait_for_selector('#list [data-place=here] [data-item][data-name="read me (2).txt"]')
+    check(True, "and onto My files at the side: back at its top")
+    X.click('#language'); X.get_by_text('한국어', exact=True).last.click()
+    X.wait_for_function("() => document.querySelector('#nav-files')?.textContent === '내 파일'")
+    check(X.locator('#columns [data-col=name]').text_content() == '이름', 'the language chosen at the side: Korean')
+    X.click('#language'); X.get_by_text('English', exact=True).last.click()
+    X.wait_for_function("() => document.querySelector('#nav-files')?.textContent === 'My files'")
+    # (the favourites: kept by the server)
+    act(X, 'Papers', 'Add to favourites')
+    X.wait_for_selector('[data-star] >> text=Papers'); X.wait_for_selector('#list [data-place=here] [data-name="Papers"] [data-mark=star]')
+    check(True, 'a folder made a favourite: at the side, and marked')
+    X.click('[data-star] button'); X.wait_for_selector('#crumbs [data-crumb="Papers"]')
+    check(True, 'the favourite pressed: gone into it')
+    X.click('[data-star] button', button='right'); X.get_by_role('menuitem', name='Remove from favourites').click()
+    X.wait_for_selector('#stars-none')
+    check(True, 'and taken out of the favourites')
+    X.keyboard.press('Backspace'); X.wait_for_selector('#list [data-place=here] [data-item][data-name="read me (2).txt"]')
+    # (a long path: the last folder stays whole, those between give way, nothing spills out of the head)
+    root = next(x['root']['id'] for x in boss.get('/api/dbcat/store/spaces').json()['spaces'] if x['space'] == 'files')
+    at, names = root, ['A folder with a rather long name for testing', 'Second level, also long enough', 'Third', 'Fourth level of folders here', 'Fifth', 'The deepest folder, whose whole name must show']
+    for n in names:
+        at = boss.post('/api/dbcat/store/folders', json={'parent': at, 'name': n}).json()['id']
+    X.keyboard.press('Control+l'); X.wait_for_function("() => document.querySelector('#path-field')?.value"); X.wait_for_timeout(100)
+    X.fill('#path-field', '/My files/' + '/'.join(names)); X.keyboard.press('Enter')
+    X.wait_for_selector(f'#crumbs [data-crumb="{names[-1]}"]'); X.wait_for_timeout(500)
+    fit = X.evaluate("""() => { const nav = document.querySelector('#crumbs'), last = document.querySelector('#crumbs [data-crumb]:last-of-type'), b = [...document.querySelectorAll('#crumbs [data-crumb]')].at(-1)
+        return { spill: nav.scrollWidth - nav.clientWidth, whole: b.scrollWidth <= b.clientWidth + 1, faded: !!document.querySelector('#crumbs [data-between][data-over]') } }""")
+    check(fit['spill'] <= 1 and fit['whole'] and fit['faded'], f'a long path: the last whole, those between fading, none spilling ({fit})')
+    shot(X, 'long-path.png')
+    for _ in names: X.keyboard.press('Alt+ArrowUp'); X.wait_for_timeout(120)
+    X.wait_for_selector('#list [data-place=here] [data-item][data-name="read me (2).txt"]')
+    # (a phone: a folder tapped opens; the system's Back goes up, not away)
+    X.set_viewport_size({'width': 390, 'height': 760}); X.wait_for_selector('header button[aria-label=Menu]')
+    X.evaluate('() => { window.stayed = true }')
+    row(X, 'read me (2).txt').click(); X.wait_for_selector('#quick-look')
+    check(X.locator('#quick-look').bounding_box()['width'] > 300, 'a phone: a file tapped is looked at, not downloaded')
+    X.click('#quick-look-close'); X.wait_for_selector('#quick-look', state='detached')
+    # (its menu: a button on each row; picking: Select, then taps; what's done with them, at the top)
+    X.locator('#list [data-place=here] [data-item][data-name="read me.txt"] [data-row-menu]').click()
+    items = X.get_by_role('menuitem').all_text_contents(); X.keyboard.press('Escape')
+    check(any('Download' in i for i in items) and any('Move to' in i for i in items), f'a phone: each row its menu button ({len(items)} items)')
+    X.click('#select'); X.wait_for_selector('#picked-bar')
+    row(X, 'read me.txt').click(); row(X, 'read me (2).txt').click()
+    check(X.text_content('#picked-count') == '2 picked', f"Select, then taps: picked ({X.text_content('#picked-count')})")
+    X.click('#picked-move'); X.wait_for_selector('#drive-pick'); X.keyboard.press('Escape'); X.wait_for_selector('#drive-pick', state='detached')
+    X.click('#picked-close'); X.wait_for_selector('#picked-bar', state='detached')
+    check(X.locator('#list [data-place=here] [data-item][aria-selected=true]').count() == 0, 'Move from the bar; × leaves picking')
+    # (the system's Back: the quick look first, then the picking, then up)
+    row(X, 'read me.txt').click(); X.wait_for_selector('#quick-look'); X.wait_for_timeout(300)
+    X.go_back(); X.wait_for_selector('#quick-look', state='detached')
+    X.click('#select'); row(X, 'read me.txt').click(); X.wait_for_selector('#picked-bar'); X.wait_for_timeout(300)
+    X.go_back(); X.wait_for_selector('#picked-bar', state='detached')
+    check(X.locator('#crumbs [data-crumb]').count() == 1 and X.evaluate('() => window.stayed === true'), "a phone's Back: the quick look closed, then the picking, and still here")
+    row(X, 'Papers').click(); X.wait_for_selector('#crumbs [data-crumb="Papers"]'); X.wait_for_timeout(300)
+    X.go_back(); crumb_gone(X, 'Papers')
+    check(X.url.startswith(home) and X.evaluate('() => window.stayed === true'), "a phone: a folder tapped opens; the system's Back goes up, and stays in dbcat")
+    shot(X, 'phone.png')
+    X.set_viewport_size({'width': 1200, 'height': 780}); X.wait_for_selector('#nav-files')
+    X.click('#uploads-fold'); X.wait_for_selector('#uploads[data-folded]')
+    check(True, 'the uploads folded to their heading')
+    X.click('#side-about'); X.wait_for_selector('#about')
+    check(__import__('re').search(r'Version', X.text_content('#about')) is not None and 'licenses.txt' in X.inner_html('#about'), 'About: the version, where the files are, the licences')
+    X.keyboard.press('Escape'); X.wait_for_selector('#about', state='detached')
+    X.click('#uploads-fold')
+
+    # ---------- an app's space ----------
+    X.click('#nav-apps-bibcat')
+    X.wait_for_selector('#list [data-place=here] [data-item][data-name="paper.pdf"]')
+    check(X.locator('#nav-apps-bibcat').is_visible(), "bibcat's space, at the side under Apps, with the PDF it put there")
+    act(X, 'paper.pdf', 'Move to…')
+    X.wait_for_selector('#drive-pick'); X.wait_for_selector('#drive-pick [data-drive-node="Papers"]')
+    X.click('#drive-pick-ok')
+    X.wait_for_selector('#list [data-place=here] [data-item][data-name="paper.pdf"]', state='detached')
+    check(boss.get(f"/api/bibcat/store/{paper['id']}/content").content == pdf, 'moved into My files: bibcat still reads it (by its id)')
+    # (used by bibcat: said in Info, and asked before the trash)
+    r = boss.put(f"/api/bibcat/store/{paper['id']}/uses", json={'ref': 'r1', 'label': 'Attention is all you need'}); r.raise_for_status()
+    X.click('#nav-files'); X.wait_for_selector('#list [data-place=here] [data-item][data-name="paper.pdf"]'); X.click('#refresh'); X.wait_for_timeout(500)
+    row(X, 'paper.pdf').click(); X.keyboard.press('i'); X.wait_for_selector('#quick-look-used >> text=Attention is all you need')
+    X.keyboard.press('Escape'); X.wait_for_selector('#quick-look', state='detached')
+    act(X, 'paper.pdf', 'Move to the trash')
+    X.wait_for_function("() => [...document.querySelectorAll('[role=alertdialog], [role=dialog]')].some(d => d.textContent.includes('bibcat: Attention is all you need'))")
+    shot(X, 'used.png')
+    X.keyboard.press('Escape'); X.wait_for_timeout(400)
+    check(row(X, 'paper.pdf').count() == 1, 'a file bibcat uses: told where, in Info and before the trash; called off, it stays')
+
+    # ---------- locked with the vault ----------
+    X.click('#nav-files'); X.wait_for_selector('#list [data-place=here] [data-item][data-name="read me.txt"]')
+    act(X, 'read me.txt', 'Lock with my vault')
+    X.wait_for_selector('#vault-again'); X.fill('#vault-password', 'vault words'); X.fill('#vault-again', 'vault words'); X.click('#vault-go')
+    X.wait_for_selector('#list [data-place=here] [data-name="read me.txt"] [aria-label=Locked]', timeout=20_000)
+    nid = row(X, 'read me.txt').get_attribute('data-item')
+    n = boss.get(f'/api/dbcat/store/{nid}').json()
+    check(n.get('locked') is True and n.get('name_locked') is True and n.get('name') != 'read me.txt', f"locked with the vault: its bytes and its name, on the server ({n.get('name', '')[:16]}…), its name still shown here")
+    with X.expect_download() as dl:
+        X.dblclick('#list [data-place=here] [data-item][data-name="read me.txt"]')
+    check(pathlib.Path(dl.value.path()).read_text() == 'hello from dbcat\n' and dl.value.suggested_filename == 'read me.txt', 'downloaded: read from the server and unlocked here, its name too')
+    row(X, 'read me.txt').click(); X.keyboard.press('Space'); X.wait_for_selector('#quick-look-text >> text=hello from dbcat')
+    check(True, 'and looked at (Space): unlocked here')
+    X.keyboard.press('Escape'); X.wait_for_selector('#quick-look', state='detached')
+    row(X, 'Papers').click(); X.keyboard.press('Space'); X.wait_for_selector('#quick-look-folder [data-peek="big.bin"]')
+    check(X.locator('#quick-look-folder [data-peek]').count() == 2 and X.locator('#quick-look-folder button').count() == 0, 'a folder looked at: what is in it, only to see')
+    X.keyboard.press('Escape'); X.wait_for_selector('#quick-look', state='detached')
+    with X.expect_file_chooser() as fc:
+        X.keyboard.press('Shift+U')
+    (files_dir / 'secret.txt').write_text('only mine\n'); fc.value.set_files(str(files_dir / 'secret.txt'))
+    X.wait_for_selector('#list [data-place=here] [data-name="secret.txt"] [aria-label=Locked]', timeout=20_000)
+    sid = row(X, 'secret.txt').get_attribute('data-item')
+    check(boss.get(f'/api/dbcat/store/{sid}').json().get('locked') is True, 'Shift+U: uploaded locked')
+    act(X, 'read me.txt', 'Unlock')
+    X.wait_for_selector('#list [data-place=here] [data-name="read me.txt"] [aria-label=Locked]', state='detached', timeout=20_000)
+    n = boss.get(f'/api/dbcat/store/{nid}').json()
+    check(n.get('locked') is False and n.get('name') == 'read me.txt', 'and unlocked again')
+    # (the account dialog: the storage, in the sync's place)
+    X.locator('aside').get_by_text('boss', exact=True).click(); X.wait_for_selector('#account-storage')
+    check('5 GB' in X.text_content('#account-storage'), f"the account: the storage, in the sync's place ({X.text_content('#account-storage')})")
+    X.keyboard.press('Escape'); X.wait_for_selector('#account-storage', state='detached')
+
+    # ---------- shared; a link ----------
+    X.click('#nav-files'); X.wait_for_selector('#list [data-place=here] [data-item][data-name="Papers"]')
+    act(X, 'Papers', 'Share')
+    X.wait_for_selector('#node-share-user')
+    X.fill('#node-share-user', 'nobody'); X.click('#node-share-go')
+    X.wait_for_selector('#node-share-error:not(:empty)')
+    X.fill('#node-share-user', 'ann'); X.click('#node-share-go')
+    X.wait_for_selector('#node-share-list [data-username=ann]')
+    check(True, "shared with ann, by corecat's share dialog (and no one of a name not there)")
+    X.wait_for_timeout(400); shot(X, 'share.png')
+    X.keyboard.press('Escape'); X.wait_for_selector('#node-share', state='detached')
+    X.wait_for_selector('#list [data-place=here] [data-name="Papers"] [data-mark=shared]')
+    check(True, 'a folder shared: marked so')
+    Y = browse('ko-KR', 'dark'); Y.wait_for_selector('#welcome'); connect(Y, 'ann')
+    Y.click('#btn-mail'); Y.wait_for_selector('.mail-row >> text=Papers')
+    check('boss' in Y.text_content('.mail-row'), f"ann's mailbox: boss shared “Papers” ({Y.text_content('.mail-row')[:60]})")
+    Y.click('.mail-row .mail-act'); Y.wait_for_selector('#crumbs [data-crumb="Papers"]')
+    check(Y.locator('#nav-shared[aria-current]').count() == 1, 'Open: there, under Shared with me')
+    Y.click('#nav-files'); Y.wait_for_selector('#list-empty')
+    Y.click('#nav-shared'); Y.wait_for_selector('#list [data-place=here] [data-item][data-name="Papers"]')
+    check(Y.locator('#nav-shared').text_content() == '공유받은 항목', "ann (in Korean): Papers under Shared with me")
+    Y.dblclick('#list [data-place=here] [data-item][data-name="Papers"]'); Y.wait_for_selector('#list [data-place=here] [data-item][data-name="big.bin"]')
+    check(set(rows(Y)) == {'big.bin', 'dropped.txt'}, f'and what is in it ({rows(Y)})')
+    check(Y.locator('#upload').count() == 0 and Y.locator('#new-folder').count() == 0, 'a viewer: nothing to add there')
+    items = [__import__('re').sub(r'\s*(Space|Enter|Ctrl\+.*|Shift\+.*|F\d+|[A-Z])$', '', i).strip() for i in menu_of(Y, 'big.bin')]
+    check(items[:2] == ['미리보기', '내려받기'] and not {'이름 바꾸기', '휴지통으로', '옮기기…'} & set(items), f'and only to open or download ({items})')
+    shot(Y, 'shared-ko-dark.png')
+    # (new mail while the page is open: it comes in by itself)
+    Y.wait_for_timeout(1000); Y.evaluate('() => { window.stayed = true }')
+    act(X, 'stuff.zip', 'Share'); X.wait_for_selector('#node-share-user'); X.fill('#node-share-user', 'ann'); X.click('#node-share-go'); X.wait_for_selector('#node-share-list [data-username=ann]')
+    X.keyboard.press('Escape'); X.wait_for_selector('#node-share', state='detached')
+    Y.wait_for_selector('#btn-mail .mail-badge', timeout=10_000)
+    Y.click('#btn-mail'); Y.wait_for_selector('.mail-row >> text=stuff.zip')
+    check(Y.evaluate('() => window.stayed === true'), 'new mail comes in by itself, with the page open')
+    Y.keyboard.press('Escape'); Y.wait_for_selector('.mail-row', state='detached')
+    act(X, 'read me.txt', 'Link')
+    X.wait_for_selector('#dialog-link'); X.get_by_role('button', name='Make a link').click()
+    X.wait_for_selector('#link-made input')
+    url = X.input_value('#link-made input')
+    check(url.startswith(f'{SRV}/link#'), f'a link made, its address shown once ({url[:40]}…)')
+    X.wait_for_selector('#link-list >> text=opened 0 times')
+    check(True, 'listed under it, with how often it was opened')
+    X.wait_for_timeout(400)  # (the dialog grown to it)
+    shot(X, 'link.png')
+    X.keyboard.press('Escape')
+    X.wait_for_selector('#list [data-place=here] [data-name="read me.txt"] [data-mark=link]')
+    check(True, 'a file with a link: marked with one')
+    anon = browser.new_context(accept_downloads=True).new_page()
+    anon.goto(url); anon.wait_for_selector('#shown:not([hidden])')
+    with anon.expect_download() as dl:
+        anon.click('#get')
+    check(pathlib.Path(dl.value.path()).read_text() == 'hello from dbcat\n', 'opened by someone with no account: downloaded')
+
+    # ---------- the trash ----------
+    act(X, 'read me (2).txt', 'Move to the trash')
+    X.wait_for_selector('#list [data-place=here] [data-item][data-name="read me (2).txt"]', state='detached')
+    X.wait_for_function("() => document.querySelector('#nav-trash')?.textContent.endsWith('1')")
+    check(True, 'how much is in the trash, at the side')
+    X.click('#nav-trash'); X.wait_for_selector('#list [data-place=here] [data-item][data-name="read me (2).txt"]')
+    act(X, 'read me (2).txt', 'Restore')
+    X.wait_for_selector('#list-empty')
+    X.click('#nav-files'); X.wait_for_selector('#list [data-place=here] [data-item][data-name="read me (2).txt"]')
+    check(True, 'to the trash, and restored')
+    act(X, 'read me (2).txt', 'Move to the trash'); X.click('#nav-trash'); X.wait_for_selector('#list [data-place=here] [data-item][data-name="read me (2).txt"]')
+    act(X, 'read me (2).txt', 'Delete for good')
+    X.locator('[role=alertdialog] button, #confirm button').filter(has_text='Delete for good').click()
+    X.wait_for_selector('#list-empty')
+    check(True, 'deleted for good, asked first')
+
+    # ---------- the quick look's shape, and the trash while it's open ----------
+    from PIL import Image
+    def pdf_of(w, h, turn=0):
+        objs = [b'<</Type/Catalog/Pages 2 0 R>>', b'<</Type/Pages/Kids[3 0 R]/Count 1>>', f'<</Type/Page/Parent 2 0 R/MediaBox[0 0 {w} {h}]/Rotate {turn}/Resources<<>>/Contents 4 0 R>>'.encode(),
+                b'<</Length 33>>stream\n0.2 0.5 0.8 rg 40 40 200 100 re f  \nendstream']
+        out, at = b'%PDF-1.4\n', []
+        for k, o in enumerate(objs):
+            at.append(len(out)); out += f'{k + 1} 0 obj'.encode() + o + b'\nendobj\n'
+        start = len(out)
+        return out + b'xref\n0 5\n0000000000 65535 f \n' + b''.join(f'{x:010d} 00000 n \n'.encode() for x in at) + f'trailer<</Size 5/Root 1 0 R>>\nstartxref\n{start}\n%%EOF'.encode()
+    looks = files_dir / 'looks'; looks.mkdir()
+    (looks / 'a-wide.png').write_bytes(png(1600, 500)); (looks / 'b-tall.png').write_bytes(png(700, 1000)); (looks / 'c-tiny.png').write_bytes(png(40, 30))
+    (looks / 'd-portrait.pdf').write_bytes(pdf_of(595, 842)); (looks / 'e-turned.pdf').write_bytes(pdf_of(595, 842, 90))
+    exif = Image.Exif(); exif[0x0112] = 6
+    Image.new('RGB', (1200, 800), (40, 120, 80)).save(looks / 'f-photo.jpg', exif=exif)
+    (looks / 'g-thin.png').write_bytes(png(60, 1500))
+    SHAPES = {'a-wide.png': 3.2, 'b-tall.png': .7, 'c-tiny.png': 4 / 3, 'd-portrait.pdf': 595 / 842, 'e-turned.pdf': 842 / 595, 'f-photo.jpg': 2 / 3}
+    X.click('#nav-files'); X.wait_for_selector('#list [data-place=here] [data-item][data-name="Papers"]')
+    X.click('#new-folder'); X.fill('#dialog-name input', 'Looks'); X.keyboard.press('Enter'); X.wait_for_selector('#dialog-name', state='detached')
+    X.dblclick('#list [data-place=here] [data-item][data-name="Looks"]'); X.wait_for_selector('#crumbs [data-crumb="Looks"]')
+    X.set_input_files('#upload-input', sorted(str(x) for x in looks.iterdir()))
+    for name in [*SHAPES, 'g-thin.png']: X.wait_for_selector(f'#list [data-place=here] [data-item][data-name="{name}"]')
+    X.wait_for_timeout(2500); X.click('#refresh'); X.wait_for_timeout(800)
+    def look_settled():
+        last = None
+        for _ in range(40):
+            now_ = X.locator('#quick-look').bounding_box()
+            if now_ == last: return now_
+            last = now_; X.wait_for_timeout(150)
+        return last
+    def looked():
+        return X.locator('#quick-look-name').last.text_content()
+    def picked_now():
+        return X.locator('#list [data-place=here] [data-item][aria-selected=true]').evaluate_all('rs => rs.map(r => r.dataset.name)')
+    for how in ('list', 'grid'):
+        if how == 'grid':
+            X.click('#view'); X.wait_for_selector('#list [data-place=here] [role=listbox].grid'); X.wait_for_timeout(600)
+        row(X, 'a-wide.png').click(); X.keyboard.press('Space'); X.wait_for_selector('#quick-look')
+        first = X.locator('#quick-look').evaluate('e => e.offsetWidth / e.offsetHeight'); X.wait_for_timeout(700); then = X.locator('#quick-look').evaluate('e => e.offsetWidth / e.offsetHeight')
+        check(abs(first - then) < .03, f'{how}: it opens in its shape, not jumping to it ({first:.2f}, {then:.2f})')
+        said, good = [], True
+        for k, (name, ratio) in enumerate(SHAPES.items()):
+            if k: X.keyboard.press('ArrowDown' if how == 'list' else 'ArrowRight')
+            X.wait_for_function('n => [...document.querySelectorAll("#quick-look-name")].at(-1)?.textContent === n', arg=name); X.wait_for_timeout(700)
+            b, c = look_settled(), X.locator('#quick-look-content').bounding_box(); got = c['width'] / c['height']
+            on = b['x'] >= 0 and b['y'] >= 0 and b['x'] + b['width'] <= 1200 and b['y'] + b['height'] <= 780
+            said.append(f"{name} {c['width']:.0f}×{c['height']:.0f}"); good = good and on and abs(got - ratio) < .03 * ratio
+            shot(X, f'look-{how}-{name}.png')
+        check(good, f"{how}: a picture and a PDF in their own proportions, on the screen ({', '.join(said)})")
+        X.keyboard.press('ArrowDown' if how == 'list' else 'ArrowRight'); X.wait_for_selector('#quick-look img[alt="g-thin.png"]'); X.wait_for_timeout(700); look_settled()
+        img, c = X.locator('#quick-look img[alt="g-thin.png"]').bounding_box(), X.locator('#quick-look-content').bounding_box()
+        check(c['width'] >= 300 and img['height'] <= c['height'] + 1 and abs(img['width'] / img['height'] - .04) < .005, f"{how}: a very thin one: whole, the panel as narrow as its buttons fit in ({c['width']:.0f}, {img['width']:.0f}×{img['height']:.0f})")
+        X.keyboard.press('Home'); X.wait_for_selector('#quick-look img[alt="a-wide.png"]'); X.keyboard.press('ArrowDown' if how == 'list' else 'ArrowRight')
+        X.keyboard.press('ArrowDown' if how == 'list' else 'ArrowRight'); X.wait_for_selector('#quick-look img[alt="c-tiny.png"]'); X.wait_for_timeout(700)
+        tiny = X.locator('#quick-look img[alt="c-tiny.png"]').bounding_box()
+        check(round(tiny['width']) == 40, f"{how}: a tiny one isn't blown up ({tiny['width']:.0f})")
+        X.keyboard.press('Escape'); X.wait_for_selector('#quick-look', state='detached')
+    # (the trash, with it open: in the grid, then the list)
+    X.evaluate("() => { window.shut = 0; new MutationObserver(() => { if (!document.querySelector('#quick-look')) window.shut++ }).observe(document.body, { childList: true, subtree: true }) }")
+    row(X, 'c-tiny.png').click(); X.keyboard.press('Space'); X.wait_for_selector('#quick-look'); X.evaluate('() => { window.shut = 0 }')
+    X.keyboard.press('Delete'); X.wait_for_selector('#quick-look img, #quick-look-pages'); X.wait_for_selector('#list [data-place=here] [data-name="c-tiny.png"]', state='detached')
+    check(looked() == 'd-portrait.pdf' and picked_now() == ['d-portrait.pdf'], f'the grid: trashed with the look open, the next is picked and looked at ({looked()}, {picked_now()})')
+    X.keyboard.press('Escape'); X.wait_for_selector('#quick-look', state='detached')
+    X.click('#view'); X.wait_for_selector('#list [data-place=here] [role=listbox].flex'); X.wait_for_timeout(600)
+    row(X, 'd-portrait.pdf').click(); X.keyboard.press('Space'); X.wait_for_selector('#quick-look'); X.evaluate('() => { window.shut = 0 }')
+    X.keyboard.press('Delete'); X.keyboard.press('Delete'); X.wait_for_selector('#list [data-place=here] [data-name="e-turned.pdf"]', state='detached')
+    check(looked() == 'f-photo.jpg' and picked_now() == ['f-photo.jpg'], f'the list: pressed twice, two on ({looked()}, {picked_now()})')
+    X.wait_for_timeout(900); b, r = look_settled(), row(X, 'f-photo.jpg').bounding_box()
+    check(b['y'] <= r['y'] + 1 and b['y'] + b['height'] >= r['y'] and rows(X) == ['a-wide.png', 'b-tall.png', 'f-photo.jpg', 'g-thin.png'], f'and only those two gone, the look by its file ({rows(X)})')
+    X.keyboard.press('ArrowDown'); X.wait_for_selector('#quick-look img[alt="g-thin.png"]')
+    act(X, 'g-thin.png', 'Move to the trash'); X.wait_for_selector('#list [data-place=here] [data-name="g-thin.png"]', state='detached')
+    check(looked() == 'f-photo.jpg' and picked_now() == ['f-photo.jpg'], f"the last, by its menu: the one before ({looked()})")
+    X.wait_for_timeout(500); X.keyboard.press('ArrowUp'); X.wait_for_selector('#quick-look img[alt="b-tall.png"]')
+    check(X.evaluate('() => window.shut') == 0, 'the arrows go on from there, and the look never closed on the way')
+    # (used elsewhere: asked; called off, all as it was; yes, the next)
+    boss.patch(f"/api/dbcat/store/{paper['id']}", json={'parent': boss.get(f"/api/dbcat/store/{row(X, 'b-tall.png').get_attribute('data-item')}").json()['parent']}).raise_for_status()
+    boss.patch(f"/api/dbcat/store/{paper['id']}", json={'name': 'b-used.pdf'}).raise_for_status()
+    X.locator('#list [data-place=here] [role=listbox]').focus(); X.keyboard.press('Shift+R'); row(X, 'b-used.pdf').wait_for(); X.wait_for_timeout(500)
+    X.keyboard.press('ArrowDown'); X.wait_for_function('n => [...document.querySelectorAll("#quick-look-name")].at(-1)?.textContent === n', arg='b-used.pdf')
+    asked = "() => [...document.querySelectorAll('[role=alertdialog], [role=dialog]')].some(d => d.textContent.includes('bibcat: Attention is all you need'))"
+    X.keyboard.press('Delete'); X.wait_for_function(asked); X.wait_for_timeout(300)
+    check(looked() == 'b-used.pdf' and picked_now() == ['b-used.pdf'], 'one used elsewhere: asked first, the look as it was')
+    X.keyboard.press('Escape'); X.wait_for_function(f'() => !({asked})()'); X.wait_for_timeout(300)
+    check(looked() == 'b-used.pdf' and picked_now() == ['b-used.pdf'] and 'b-used.pdf' in rows(X), 'called off: still it, picked and looked at')
+    X.keyboard.press('Delete'); X.wait_for_function(asked); X.wait_for_timeout(300)
+    X.locator('[role=alertdialog] button, #confirm button').filter(has_text='Move to the trash').click()
+    X.wait_for_selector('#list [data-place=here] [data-name="b-used.pdf"]', state='detached')
+    check(looked() == 'f-photo.jpg', f'yes: on to the next ({looked()})')
+    X.wait_for_timeout(400); X.keyboard.press('Delete'); X.wait_for_selector('#quick-look img[alt="b-tall.png"]')
+    X.wait_for_timeout(400); X.keyboard.press('Delete'); X.wait_for_selector('#quick-look img[alt="a-wide.png"]'); X.wait_for_timeout(400)
+    X.keyboard.press('Delete'); X.wait_for_selector('#quick-look', state='detached'); X.wait_for_selector('#list-empty')
+    check(picked_now() == [] and X.evaluate('() => !document.activeElement?.closest("#list")'), 'the only one: the look closed, nothing picked')
+    X.keyboard.press('Control+z'); X.wait_for_selector('#list [data-place=here] [data-item][data-name="a-wide.png"]')
+    check(X.locator('#quick-look').count() == 0, 'and undone: back, the look still closed')
+
+    # ---------- round 6: what's read fades in; the box drawn to pick; a phone's grid; folder sizes; the system's Back ----------
+    X.keyboard.press('Escape'); X.click('#nav-files'); X.wait_for_selector('#list [data-place=here] [data-item][data-name="stuff.zip"]')
+    X.click('#new-folder'); X.fill('#dialog-name input', 'Round six'); X.keyboard.press('Enter'); X.wait_for_selector('#dialog-name', state='detached')
+    X.dblclick('#list [data-place=here] [data-item][data-name="Round six"]'); X.wait_for_selector('#crumbs [data-crumb="Round six"]')
+    six = files_dir / 'six'; six.mkdir()
+    (six / 'a.png').write_bytes(png(1600, 300)); (six / 'b.png').write_bytes(png(300, 1601)); (six / 'c.pdf').write_bytes(pdf_of(500, 700)); (six / 'd.txt').write_text('some text to see')
+    deep = '/'.join(f'a folder of some length {k}' for k in range(30))
+    with zipfile.ZipFile(six / 'e.zip', 'w') as z: z.writestr(f'{deep}/the last of them.txt', 'x')
+    (six / 'f.webm').write_bytes(__import__('base64').b64decode(X.evaluate('''async () => { const c = Object.assign(document.createElement('canvas'), { width: 320, height: 180 }), g = c.getContext('2d'), rec = new MediaRecorder(c.captureStream(20), { mimeType: 'video/webm' }), got = []
+        rec.ondataavailable = (e) => got.push(e.data); rec.start(); for (let k = 0; k < 24; k++) { g.fillStyle = `hsl(${k * 8} 70% 50%)`; g.fillRect(0, 0, 320, 180); await new Promise((d) => setTimeout(d, 50)) }
+        rec.stop(); await new Promise((d) => { rec.onstop = d }); const b = new Uint8Array(await new Blob(got).arrayBuffer()); return btoa([...b].map((x) => String.fromCharCode(x)).join('')) }''')))
+    X.set_input_files('#upload-input', sorted(str(x) for x in six.iterdir()))
+    for name in ('a.png', 'b.png', 'c.pdf', 'd.txt', 'e.zip', 'f.webm'): X.wait_for_selector(f'#list [data-place=here] [data-item][data-name="{name}"]')
+    X.wait_for_timeout(2500); X.click('#refresh'); X.wait_for_timeout(600)
+    X.reload(); X.wait_for_selector('#list [data-place=here] [data-item][data-name="Round six"]'); X.dblclick('#list [data-place=here] [data-item][data-name="Round six"]'); X.wait_for_selector('#list [data-place=here] [data-item][data-name="e.zip"]')
+    # (each read slowly: how see-through it is, frame by frame, from when it's there)
+    def slowly(route): time.sleep(.5); route.continue_()
+    X.context.route('**/api/core/files/blob/**', slowly)
+    X.evaluate("""() => { window.seen = {}; const of = Object.fromEntries([...document.querySelectorAll('#list [data-place=here] [data-item]')].map(r => [r.dataset.item, r.dataset.name]))
+        const look = () => { for (const e of document.querySelectorAll('[data-look-shown]')) (window.seen[of[e.dataset.lookShown]] ??= []).push(+getComputedStyle(e).opacity); requestAnimationFrame(look) }; look() }""")
+    row(X, 'a.png').click(); X.keyboard.press('Space')
+    for k, name in enumerate(('a.png', 'b.png', 'c.pdf', 'd.txt', 'e.zip', 'f.webm')):
+        if k: X.keyboard.press('ArrowDown')
+        X.wait_for_function('n => window.seen[n]?.at(-1) === 1', arg=name, timeout=15_000); X.wait_for_timeout(200)
+    seen = X.evaluate('() => window.seen')
+    check(all(any(.05 < o < .95 for o in v) and v[0] < .3 for v in seen.values()) and len(seen) == 6, f"the quick look: a picture, a PDF, a text, a zip, a video each fade in once read ({ {k: round(v[0], 2) for k, v in seen.items()} })")
+    X.context.unroute('**/api/core/files/blob/**'); X.wait_for_timeout(600)
+    c = X.locator('#quick-look-content').bounding_box(); check(abs(c['width'] / c['height'] - 16 / 9) < .04, f"a video: the panel in its proportions ({c['width']:.0f}×{c['height']:.0f})")
+    X.keyboard.press('ArrowUp'); X.wait_for_selector('#quick-look-zip [data-zip]')
+    # (the zip's tree, deep: scrolled sideways, its names whole)
+    for _ in range(32):
+        more = X.locator('#quick-look-zip li > div').last; was = X.locator('#quick-look-zip [data-zip]').count()
+        if 'the last of them' in more.text_content(): break
+        more.evaluate('e => e.click()'); X.wait_for_function('n => document.querySelectorAll("#quick-look-zip [data-zip]").length > n || document.querySelector("#quick-look-zip").textContent.includes("the last of them")', arg=was); X.wait_for_timeout(60)
+    X.wait_for_timeout(500)
+    wide = X.evaluate("() => { const e = document.querySelector('#quick-look-zip').closest('[data-scroller]'), c = getComputedStyle(e); e.scrollLeft = 9999; return [e.scrollWidth > e.clientWidth, e.scrollLeft > 0, c.overflowX, c.scrollbarWidth] }")
+    X.wait_for_timeout(300); shot(X, 'zip-deep.png')
+    check(wide == [True, True, 'auto', 'none'], f"a deep zip: its tree scrolls sideways, without the browser's own bar ({wide})")
+    X.keyboard.press('Escape'); X.wait_for_selector('#quick-look', state='detached'); X.keyboard.press('Escape')
+    # (the box drawn: only from where it began to the pointer)
+    last_ = row(X, 'f.webm').bounding_box(); y0 = last_['y'] + last_['height'] + 60
+    X.mouse.move(700, y0); X.mouse.down(); X.mouse.move(650, y0 - 40, steps=4); X.mouse.move(560, last_['y'] + 5, steps=6)
+    band = X.locator('[data-band]').bounding_box(); shot(X, 'band.png'); X.mouse.up()
+    check(abs(band['x'] - 560) < 2 and abs(band['width'] - 140) < 2 and abs(band['height'] - (y0 - last_['y'] - 5)) < 2, f"the list: the box drawn only as far as the pointer went ({band['width']:.0f}×{band['height']:.0f})")
+    check(picked_now() == ['f.webm'], f'and the row it meets picked ({picked_now()})')
+    X.keyboard.press('Escape')
+    # (the box drawn by a pointer that wanders: over none, one, many; till it's let go, nothing changes but the box and what it covers)
+    WATCH = """() => { window.odd = []; window.hits = new Set(); const say = (n) => n.nodeType === 1 ? n.tagName + '#' + n.id + '.' + String(n.className).slice(0, 40) : n.nodeName
+        const ok = (n) => (n.nodeType === 1 ? n : n.parentElement)?.closest?.('[data-band], [data-item]')
+        window.seer = new MutationObserver((ms) => { for (const m of ms) if (!ok(m.target)) window.odd.push(m.type + ' ' + (m.attributeName ?? '') + ' ' + say(m.target)) })
+        window.seer.observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true })
+        const look = () => { if (!window.seer) return; window.hits.add(document.querySelectorAll('#list [data-place=here] [data-item][aria-selected=true]').length); const b = document.querySelector('[data-band]')?.getBoundingClientRect(); if (b) (window.boxes ??= []).push([b.x, b.y, b.right, b.bottom]); requestAnimationFrame(look) }; look() }"""
+    def wander(how, keep):
+        X.locator('#nav-files').hover(); X.wait_for_timeout(400)
+        last_ = row(X, 'f.webm').bounding_box(); first_ = row(X, 'a.png').bounding_box(); area = X.locator('#list').bounding_box()
+        px, py = area['x'] + area['width'] - 60, last_['y'] + last_['height'] + 170
+        X.mouse.move(px, py); X.mouse.down(); X.mouse.move(px - 20, py - 12, steps=3); X.wait_for_timeout(250)
+        X.evaluate('() => { window.boxes = [] }'); X.evaluate(WATCH); off = []
+        for to in ((px - 300, py - 60), (last_['x'] + 60, last_['y'] + 8), (px - 200, py + 60), (first_['x'] + 50, first_['y'] + 10), (px - 10, py - 40), (first_['x'] + 50, last_['y'] + 10), (240, py + 20), (px - 120, py - 20), (first_['x'] + 50, first_['y'] + 10), (last_['x'] + 60, last_['y'] + 8)):
+            X.mouse.move(*to, steps=8); X.wait_for_timeout(60)
+            b = X.locator('[data-band]').bounding_box(); off.append(max(abs(b['x'] - min(px, to[0])), abs(b['y'] - min(py, to[1])), abs(b['x'] + b['width'] - max(px, to[0])), abs(b['y'] + b['height'] - max(py, to[1]))))
+        odd, hits = X.evaluate('() => { window.seer.disconnect(); window.seer = null; return [window.odd, [...window.hits].sort((a, b) => a - b)] }')
+        check(not odd and len(hits) > 2 and hits[0] == 0, f'{how}: a box drawn by a wandering pointer, over {hits} of them: nothing else changes ({len(odd)} {sorted(set(odd))[:4]})')
+        check(max(off) < 2, f'{how}: and it is always from the press to the pointer, in the empty room too (off by {max(off):.1f} px)')
+        if not keep:
+            X.keyboard.press('Escape'); X.wait_for_timeout(250)
+            check(X.locator('[data-band]').count() == 0 and picked_now() == ['c.pdf'], f'{how}: Escape: what was picked before ({picked_now()})'); X.mouse.up(); X.wait_for_timeout(200)
+            check(picked_now() == ['c.pdf'], f'{how}: and still, the button let go')
+        else:
+            shown_ = picked_now(); X.mouse.up(); X.wait_for_timeout(400); check(picked_now() == shown_ and 'f.webm' in shown_, f'{how}: let go: those it covered are picked ({picked_now()})')
+        X.keyboard.press('Escape'); X.wait_for_timeout(300)
+    for how in ('list', 'grid'):
+        if how == 'grid': X.click('#view'); X.wait_for_selector('#list [data-place=here] [role=listbox].grid'); X.wait_for_timeout(600)
+        wander(how, True); row(X, 'c.pdf').click(); wander(how, False)
+    X.click('#view'); X.wait_for_selector('#list [data-place=here] [role=listbox].flex'); X.wait_for_timeout(500)
+    # (a folder's size: in the list, the sort by it, the grid)
+    sizes = sum(x.stat().st_size for x in six.iterdir())
+    X.click('#nav-files'); X.wait_for_selector('#list [data-place=here] [data-item][data-name="Round six"]'); X.wait_for_timeout(500)
+    of = lambda name: row(X, name).locator('[data-cell=size]').text_content()
+    check(of('Round six') not in ('', '-') and of('Papers').startswith('3'), f"a folder's size in the list: all that's in it (Round six {of('Round six')} of {sizes} B, Papers {of('Papers')})")
+    X.click('#columns [data-sort=size]'); X.wait_for_timeout(500); up_ = [n for n in rows(X) if n in ('Round six', 'Papers', 'Looks')]
+    X.click('#columns [data-sort=size]'); X.wait_for_timeout(500); down_ = [n for n in rows(X) if n in ('Round six', 'Papers', 'Looks')]
+    check(up_ == down_[::-1] and 'Papers' in (up_[0], up_[-1]), f'and sorted by it ({up_}, {down_})')
+    X.click('#columns [data-sort=name]')
+    X.click('#view'); X.wait_for_selector('#list [data-place=here] [role=listbox].grid'); X.wait_for_timeout(500)
+    check('3' in row(X, 'Papers').text_content().replace('Papers', ''), f"and under its name in the grid ({row(X, 'Papers').text_content()})"); shot(X, 'grid-folders.png')
+    X.dblclick('#list [data-place=here] [data-item][data-name="Round six"]'); X.wait_for_selector('#list [data-place=here] [data-item][data-name="e.zip"]')
+    X.set_viewport_size({'width': 390, 'height': 780}); X.wait_for_selector('#list [data-place=here] [data-thumb=fill] img'); X.wait_for_timeout(1500)
+    boxes = X.evaluate("""() => ['a.png', 'b.png', 'c.pdf', 'f.webm'].map(n => { const r = document.querySelector(`#list [data-place=here] [data-name="${n}"]`), i = r.querySelector('img, video').getBoundingClientRect(), c = r.querySelector('[data-card]').getBoundingClientRect(), t = r.querySelector('[title]').getBoundingClientRect()
+        return [Math.abs(i.width - c.width) < 2, Math.abs(i.height - c.height) < 2, i.bottom <= t.top + 1, getComputedStyle(r.querySelector('img, video')).objectFit] })""")
+    shot(X, 'phone-grid.png')
+    check(all(b == [True, True, True, 'cover'] for b in boxes), f"a phone's grid: each picture fills its box, cut round its middle, its name below it clear ({boxes})")
+    browser.close()
+
+    # (the browser's own Back, through an extension, as the phone's button does: it passes over steps made with no press, which Playwright's
+    # go_back doesn't; and every look at the page without `evaluate`, which counts as a press)
+    ext = pathlib.Path(tempfile.mkdtemp(prefix='dbcat-ext-'))
+    (ext / 'manifest.json').write_text(json.dumps({'manifest_version': 3, 'name': 'back', 'version': '1', 'background': {'service_worker': 'bg.js'}, 'permissions': ['tabs']}))
+    (ext / 'bg.js').write_text("self.back = async () => { const [t] = await chrome.tabs.query({ active: true }); await chrome.tabs.goBack(t.id).catch(() => {}) }")
+    under = boss.post('/api/dbcat/store/folders', json={'name': 'One'}).json()['id']
+    for name in ('Two', 'Three'): under = boss.post('/api/dbcat/store/folders', json={'name': name, 'parent': under}).json()['id']
+    many = boss.post('/api/dbcat/store/folders', json={'name': 'Many'}).json()['id']
+    for k in range(40): boss.post('/api/dbcat/store/folders', json={'name': f'sub {k:02}', 'parent': many})
+    for size in ((400, 820), (1180, 820)):
+        ctx = p.chromium.launch_persistent_context(tempfile.mkdtemp(prefix='dbcat-phone-'), executable_path=str(CHROME), headless=False, locale='en-US', has_touch=True, is_mobile=True,
+            viewport={'width': size[0], 'height': size[1]}, args=['--headless=new', f'--disable-extensions-except={ext}', f'--load-extension={ext}'])
+        ctx.add_init_script(f"if (location.href.startsWith({json.dumps(home)})) localStorage.setItem('dbcat:hub', {json.dumps(HUB)})")
+        worker = ctx.service_workers[0] if ctx.service_workers else ctx.wait_for_event('serviceworker')
+        Z = ctx.pages[0]; Z.goto(home); connect(Z, 'boss'); Z.wait_for_selector('#list [data-place=here] [data-item][data-name="One"]')
+        cdp, phone = ctx.new_cdp_session(Z), size[0] < 600
+        def ev(x): return cdp.send('Runtime.evaluate', {'expression': x, 'returnByValue': True, 'userGesture': False})['result'].get('value')
+        def until(x):
+            for _ in range(80):
+                if ev(x): return
+                time.sleep(.1)
+            raise RuntimeError(f'never: {x}')
+        def touch(sel, ms=60, times=1):
+            until(f'!!document.querySelector({json.dumps(sel)})')
+            x, y = ev(f"(() => {{ const b = [...document.querySelectorAll({json.dumps(sel)})].at(-1).getBoundingClientRect(); return [b.x + Math.min(b.width / 2, 120), b.y + b.height / 2] }})()")
+            for _ in range(times):
+                cdp.send('Input.dispatchTouchEvent', {'type': 'touchStart', 'touchPoints': [{'x': x, 'y': y}]}); time.sleep(ms / 1000); cdp.send('Input.dispatchTouchEvent', {'type': 'touchEnd', 'touchPoints': []}); time.sleep(.08)
+            time.sleep(.9)
+        def press_(key, code, text=''): cdp.send('Input.dispatchKeyEvent', {'type': 'keyDown', 'key': key, 'code': code, 'text': text}); cdp.send('Input.dispatchKeyEvent', {'type': 'keyUp', 'key': key, 'code': code}); time.sleep(.8)
+        item_ = lambda name: f'#list [data-place=here] [data-item][data-name="{name}"]'
+        into_ = lambda name: touch(item_(name)) if phone else touch(item_(name), times=2)
+        pick_ = (lambda name: touch(item_(name), 650)) if phone else (lambda name: touch(item_(name)))
+        look_ = (lambda name: touch(item_(name))) if phone else (lambda name: (touch(item_(name)), press_(' ', 'Space', ' ')))
+        NOW = """(() => { if (!location.href.startsWith(%s)) return 'left'; const q = (s) => document.querySelectorAll(s).length
+            return [q('[role=menu][data-state=open], [role=dialog][data-state=open]') ? 'over' : '', q('[data-drawer]') ? 'drawer' : '', q('#quick-look') ? 'look' : '', q('[data-place=here] [data-item][aria-selected=true]') ? 'picked' : '', 'in ' + [...document.querySelectorAll('#crumbs [data-crumb]')].at(-1)?.dataset.crumb].filter(Boolean).join(', ') })()""" % json.dumps(home)
+        def way(steps):
+            cdp.send('Page.navigate', {'url': 'about:blank'}); time.sleep(.3); cdp.send('Page.navigate', {'url': home}); until(f"!!document.querySelector({json.dumps(item_('One'))})"); time.sleep(1)
+            for step_ in steps: step_()
+            out = [ev(NOW)]
+            while out[-1] != 'left' and len(out) < 8:
+                worker.evaluate('() => self.back()'); time.sleep(1.1); out.append(ev(NOW))
+            return out
+        top, w = 'in My files', f'{size[0]}×{size[1]}'
+        def backs(name, steps, want):
+            got = way(steps); check(got == [*want, 'left'], f"Back, {w}: {name} ({' → '.join(map(str, got))})")
+        backs('what is picked let go, then dbcat left', [lambda: pick_('read me.txt')], [f'picked, {top}', top])
+        backs('three folders deep: up one by one', [lambda: into_('One'), lambda: into_('Two'), lambda: into_('Three')], ['in Three', 'in Two', 'in One', top])
+        held = '' if phone else 'picked, '
+        backs('the look in a folder: closed, then up', [lambda: into_('Looks'), lambda: look_('a-wide.png')], [f'look, {held}in Looks', *([] if phone else ['picked, in Looks']), 'in Looks', top])
+        if phone:
+            backs('a menu over what is picked', [lambda: pick_('read me.txt'), lambda: touch('#picked-more')], [f'over, picked, {top}', f'picked, {top}', top])
+            backs('a dialog over what is picked', [lambda: pick_('read me.txt'), lambda: touch('#picked-move')], [f'over, picked, {top}', f'picked, {top}', top])
+            backs('the side drawer', [lambda: touch('header [aria-label=Menu]')], [f'drawer, {top}', top])
+        # (picked and let go again and again; the long press ended by the browser too (touchcancel), as a phone may)
+        for end in ('touchEnd', 'touchCancel'):
+            cdp.send('Page.navigate', {'url': 'about:blank'}); time.sleep(.3); cdp.send('Page.navigate', {'url': home}); until(f"!!document.querySelector({json.dumps(item_('One'))})"); time.sleep(1)
+            into_('One'); worker.evaluate('() => self.back()'); time.sleep(1.1) # (a tap first, then back at the top)
+            got = []
+            for _ in range(5):
+                x, y = ev(f"(() => {{ const b = document.querySelector({json.dumps(item_('read me.txt'))}).getBoundingClientRect(); return [b.x + 100, b.y + b.height / 2] }})()")
+                cdp.send('Input.dispatchTouchEvent', {'type': 'touchStart', 'touchPoints': [{'x': x, 'y': y}]}); time.sleep(.65); cdp.send('Input.dispatchTouchEvent', {'type': end, 'touchPoints': []}); time.sleep(.5)
+                got.append(ev(NOW)); worker.evaluate('() => self.back()'); time.sleep(1.1); got.append(ev(NOW))
+                if got[-1] == 'left': break
+            if phone: check(got == [f'picked, {top}', top] * 5, f'Back, {w}: picked by a long press ({end}) and let go, five times over ({" → ".join(map(str, got))})')
+            else: check('left' not in got, f'Back, {w}: a long press ({end}) and Back, five times over: still here ({" → ".join(map(str, got))})') if f'picked, {top}' in got else print('  (a long press picks nothing here)', got)
+        if phone:
+            # (a file's row tapped where the look's buttons come to be: only looked at; the click the browser makes of the tap isn't theirs)
+            rows_ = boss.post('/api/dbcat/store/folders', json={'name': 'Rows'}).json()['id']
+            cdp.send('Page.navigate', {'url': home}); until(f"!!document.querySelector({json.dumps(item_('read me.txt'))})"); small = ev(f"document.querySelector({json.dumps(item_('read me.txt'))}).dataset.item")
+            for _ in range(18): boss.post(f'/api/dbcat/store/{small}/copy', json={'to': rows_}).raise_for_status()
+            hit = []
+            for x in (235, 330):
+                cdp.send('Page.navigate', {'url': 'about:blank'}); time.sleep(.3); cdp.send('Page.navigate', {'url': home}); until(f"!!document.querySelector({json.dumps(item_('Rows'))})"); time.sleep(1); into_('Rows')
+                ev("window.pressed = []; addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) pressed.push(b.id || b.ariaLabel) })")
+                cdp.send('Input.dispatchTouchEvent', {'type': 'touchStart', 'touchPoints': [{'x': x, 'y': 780}]}); time.sleep(.06); cdp.send('Input.dispatchTouchEvent', {'type': 'touchEnd', 'touchPoints': []}); time.sleep(1.2)
+                under_ = ev(f"document.elementFromPoint({x}, 780)?.closest('button')?.id"); hit.append((ev(NOW), under_, ev('window.pressed.join()')))
+                touch('#quick-look-close'); hit.append(ev(NOW))
+            check(hit == [('look, in Rows', 'quick-look-download', ''), 'in Rows', ('look, in Rows', 'quick-look-open', ''), 'in Rows'], f"a row tapped where the look's buttons come: looked at, and no button pressed by it; the next tap is ({hit})")
+            # (a finger swept rightward: one thing done by it, the side not pulled out along with it)
+            def swept(name, sel, want, dx=220):
+                x, y = ev(f"(() => {{ const b = document.querySelector({json.dumps(sel)}).getBoundingClientRect(); return [b.x + (45 if {str(dx > 0).lower()} else 300), b.y + Math.min(b.height / 2, 300)] }})()".replace('45 if true else 300', '45').replace('45 if false else 300', '300'))
+                cdp.send('Input.dispatchTouchEvent', {'type': 'touchStart', 'touchPoints': [{'x': x, 'y': y}]}); side = []
+                for k in range(1, 21):
+                    time.sleep(.016); cdp.send('Input.dispatchTouchEvent', {'type': 'touchMove', 'touchPoints': [{'x': x + dx * k / 20, 'y': y + k / 5}]})
+                    side.append(ev("document.querySelector('[role=dialog][inert], [data-drawer]').getBoundingClientRect().right > 1"))
+                cdp.send('Input.dispatchTouchEvent', {'type': 'touchEnd', 'touchPoints': []}); time.sleep(.9)
+                got = ev(NOW); check(got == want and any(side) == ('drawer' in want), f'a swipe: {name} ({got}; the side moved: {any(side)})')
+            fresh_ = lambda: (cdp.send('Page.navigate', {'url': 'about:blank'}), time.sleep(.3), cdp.send('Page.navigate', {'url': home}), time.sleep(.5), until(f"!!document.querySelector({json.dumps(item_('One'))})"), time.sleep(1))
+            fresh_(); swept('at the top, the side pulled out', '#list', f'drawer, {top}')
+            fresh_(); pick_('read me.txt'); swept('what is picked let go', '#list', top)
+            fresh_(); into_('One'); swept('out of a folder', '#list', top)
+            fresh_(); into_('Many'); swept('out of a long list, begun on a row', item_('sub 05'), top)
+            fresh_(); into_('Round six'); look_('e.zip'); until("!!document.querySelector('#quick-look-zip [data-zip]')"); time.sleep(.5)
+            for _ in range(30):
+                n_ = ev("document.querySelectorAll('#quick-look-zip [data-zip]').length"); ev("[...document.querySelectorAll('#quick-look-zip li > div')].at(-1).click()"); time.sleep(.06)
+            time.sleep(.6); over_ = "document.querySelector('#quick-look-zip').closest('[data-scroller]').scrollLeft"
+            swept('the zip tree pushed leftward', '#quick-look-content', 'look, in Round six', dx=-200); there = ev(over_)
+            swept('and back', '#quick-look-content', 'look, in Round six', dx=150); check(there > 50 and ev(over_) < there, f'a phone: the zip tree scrolls sideways under the finger ({there:.0f} → {ev(over_):.0f})')
+        # (swept far, as a thumb does: the browser's own swipe back or forward mustn't take it, and leave dbcat)
+        far = 330 if phone else 700
+        def swept_far(name, steps, want, dx=far, at_=45):
+            cdp.send('Page.navigate', {'url': 'about:blank'}); time.sleep(.3); cdp.send('Page.navigate', {'url': home}); until(f"!!document.querySelector({json.dumps(item_('One'))})"); time.sleep(1)
+            for step_ in steps: step_()
+            x = at_ if phone else 300
+            if dx < 0: x -= dx
+            cdp.send('Input.dispatchTouchEvent', {'type': 'touchStart', 'touchPoints': [{'x': x, 'y': 420}]})
+            for k in range(1, 26): time.sleep(.016); cdp.send('Input.dispatchTouchEvent', {'type': 'touchMove', 'touchPoints': [{'x': x + dx * k / 25, 'y': 420 + k / 5}]})
+            cdp.send('Input.dispatchTouchEvent', {'type': 'touchEnd', 'touchPoints': []}); time.sleep(1.6)
+            got = ev(NOW); check(got in want if isinstance(want, tuple) else got == want, f'swept {abs(dx)} px {"right" if dx > 0 else "left"}, {w}: {name} ({got})')
+        kept_ = '' if phone else 'picked, '
+        swept_far('one picked', [lambda: pick_('read me.txt')], top if phone else f'picked, {top}')
+        swept_far('in a folder', [lambda: into_('One')], top if phone else 'in One')
+        swept_far('in a long list', [lambda: into_('Many')], top if phone else 'in Many')
+        swept_far('one picked in a folder: only let go', [lambda: into_('Many'), lambda: pick_('sub 03')], 'in Many' if phone else 'picked, in Many')
+        swept_far('the look open: stays', [lambda: into_('Looks'), lambda: look_('a-wide.png')], f'look, {kept_}in Looks')
+        swept_far('a zip looked at, its tree at its start: stays', [lambda: into_('Round six'), lambda: look_('e.zip')], f'look, {kept_}in Round six')
+        swept_far('leftward in a folder, with a step ahead: stays', [lambda: into_('One'), lambda: into_('Two'), lambda: (worker.evaluate('() => self.back()'), time.sleep(1.1))], 'in One', dx=-far)
+        if phone:
+            swept_far('at the top: the side', [], f'drawer, {top}')
+            # (from the screen's very edge, it's the system's Back: left alone, so one Back at the most, not that and a swipe of dbcat's)
+            swept_far("from the screen's edge, two folders deep: one Back, if the browser makes it one", [lambda: into_('One'), lambda: into_('Two')], ('in One', 'in Two'), at_=8)
+            cdp.send('Page.navigate', {'url': 'about:blank'}); time.sleep(.3); cdp.send('Page.navigate', {'url': home}); until(f"!!document.querySelector({json.dumps(item_('One'))})"); time.sleep(1); into_('One')
+            cdp.send('Input.dispatchTouchEvent', {'type': 'touchStart', 'touchPoints': [{'x': 60, 'y': 420}]})
+            for k in range(1, 9): time.sleep(.016); cdp.send('Input.dispatchTouchEvent', {'type': 'touchMove', 'touchPoints': [{'x': 60 + 5 * k, 'y': 420}]})
+            cdp.send('Input.dispatchTouchEvent', {'type': 'touchCancel', 'touchPoints': []}); time.sleep(1)
+            check(ev(NOW) == 'in One', f'a swipe the system takes over (touchcancel): nothing done ({ev(NOW)})')
+        ctx.close()
+except Exception:
+    for name in ('X', 'Y'):  # (what each browser showed as it failed, for a person to look at)
+        if globals().get(name) and SHOTS:
+            try: globals()[name].screenshot(path=str(SHOTS / f'failed-{name}.png'))
+            except Exception: pass
+    raise
+finally:
+    if globals().get('p'): p.stop()
+    server.terminate()
+
+print('all passed' if not failed else f'{len(failed)} failed')
+sys.exit(1 if failed else 0)
