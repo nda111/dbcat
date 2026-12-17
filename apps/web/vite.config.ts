@@ -50,7 +50,7 @@ const told = `THIRD-PARTY NOTICES\n\ndbcat is made with the software below, each
 for (const to of [here('../../THIRD_PARTY_NOTICES.txt'), here('public/licenses.txt')]) if (!existsSync(to) || readFileSync(to, 'utf8') !== told) writeFileSync(to, told)
 
 export default defineConfig({
-  define: { __VERSION__: JSON.stringify(JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version), __BUILT__: JSON.stringify(new Date().toISOString()) },
+  define: { __TEST__: JSON.stringify(TEST), __VERSION__: JSON.stringify(JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version), __BUILT__: JSON.stringify(new Date().toISOString()) },
   base: './',
   // (corecatUi first: React loaded once, the app's; and corecat's loading between pages in each)
   // (corecat beside it while 2.0 is made: its own vite types, the same in all but name)

@@ -15,10 +15,20 @@ const en = {
   changed: 'Modified',
   empty: 'Nothing here yet.\nDrop files here, or upload them.',
   trashIsEmpty: 'The trash is empty.',
+  trashedAt: 'Deleted',
+  timeLeft: 'Time left',
+  leftDays: '{n} days',
+  leftDay: '1 day',
+  leftToday: 'Today',
+  leftDaysLine: '{n} days left',
+  leftDayLine: '1 day left',
+  leftTodayLine: 'Goes today',
+  goesOn: 'Deleted for good on {day}',
   emptyShared: 'Nothing has been shared with you yet.',
   dropHere: 'Drop to upload into {where}',
   open: 'Open',
   download: 'Download',
+  downloadFailed: 'The download didn’t start. Try again in a moment.',
   rename: 'Rename',
   moveTo: 'Move to…',
   copy: 'Make a copy',
@@ -85,6 +95,11 @@ const en = {
   errOffline: 'The server can’t be reached.',
   errGeneric: 'That didn’t work ({status}).',
   errExists: 'There’s something of that name there already.',
+  absentTitle: 'This server doesn’t have dbcat yet.',
+  absentText: 'It comes with hubcat server 1.5 or later.',
+  offTitle: 'dbcat is turned off on this server.',
+  offText: 'The server’s admin can turn it on again.',
+  tryAgain: 'Try again',
   errNotFound: 'It isn’t there anymore.',
   errNewer: 'Someone changed it meanwhile.',
   errNotAllowed: 'You can’t do that here.',
@@ -140,7 +155,7 @@ const en = {
   renamed: 'Renamed to “{name}”.',
   folderMade: 'Made “{name}”.',
   about: 'About dbcat',
-  aboutText: 'Your files on your own server, and every app’s, in one place. Part of the CSW Studio family.',
+  aboutText: 'Your files, on your own server. Keep files of any size, find them fast, and share them with a link. Part of the CSW Studio family.',
   aboutSource: 'Source code',
   aboutSourceText: 'AGPL-3.0, on GitHub',
   aboutIssues: 'Report a problem',
@@ -232,10 +247,20 @@ const ko: Texts = {
   changed: '최근 수정',
   empty: '아직 아무것도 없습니다.\n파일을 여기에 끌어 놓거나 올리세요.',
   trashIsEmpty: '휴지통이 비어 있습니다.',
+  trashedAt: '삭제한 날',
+  timeLeft: '남은 기한',
+  leftDays: '{n}일',
+  leftDay: '1일',
+  leftToday: '오늘',
+  leftDaysLine: '{n}일 남음',
+  leftDayLine: '1일 남음',
+  leftTodayLine: '오늘 삭제',
+  goesOn: '{day}에 영구 삭제',
   emptyShared: '아직 공유받은 것이 없습니다.',
   dropHere: '놓으면 {where}에 올립니다',
   open: '열기',
   download: '내려받기',
+  downloadFailed: '내려받기를 시작하지 못했습니다. 잠시 뒤에 다시 시도해 주세요.',
   rename: '이름 바꾸기',
   moveTo: '옮기기…',
   copy: '사본 만들기',
@@ -302,6 +327,11 @@ const ko: Texts = {
   errOffline: '서버에 닿을 수 없습니다.',
   errGeneric: '되지 않았습니다 ({status}).',
   errExists: '그 이름이 이미 있습니다.',
+  absentTitle: '이 서버에는 아직 dbcat이 없습니다.',
+  absentText: 'hubcat 서버를 1.5 이상으로 업데이트하면 쓸 수 있습니다.',
+  offTitle: '이 서버에서는 dbcat이 꺼져 있습니다.',
+  offText: '서버 관리자가 다시 켤 수 있습니다.',
+  tryAgain: '다시 시도',
   errNotFound: '이제 그곳에 없습니다.',
   errNewer: '그 사이에 누군가 바꿨습니다.',
   errNotAllowed: '여기서는 할 수 없습니다.',
@@ -357,7 +387,7 @@ const ko: Texts = {
   renamed: '“{name}”(으)로 이름을 바꿨습니다.',
   folderMade: '“{name}” 폴더를 만들었습니다.',
   about: 'dbcat 정보',
-  aboutText: '내 서버의 내 파일과 모든 앱의 파일을 한곳에서. CSW Studio 가족의 앱입니다.',
+  aboutText: '내 파일을 내 서버에. 크기에 상관없이 보관하고, 빨리 찾고, 링크로 공유하세요. CSW Studio 가족의 앱입니다.',
   aboutSource: '소스 코드',
   aboutSourceText: 'AGPL-3.0, GitHub',
   aboutIssues: '문제 신고',
@@ -481,5 +511,16 @@ export function when(s: number): string {
   const same = d.toDateString() === now.toDateString()
   return new Intl.DateTimeFormat(lang, same ? { timeStyle: 'short' } : { dateStyle: 'medium' }).format(d)
 }
+/** How many days till then, as a person counts them by the calendar: 0, today (or past: the server's about to) */
+export function daysTill(s: number): number {
+  const day = (d: Date) => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86_400_000
+  return Math.max(0, day(new Date(s * 1000)) - day(new Date()))
+}
+/** The same in words: in a column of its own, or (`line`) among other things */
+export function timeLeft(s: number, line = false): string {
+  const n = daysTill(s)
+  return n > 1 ? t(line ? 'leftDaysLine' : 'leftDays', { n: String(n) }) : t(n ? (line ? 'leftDayLine' : 'leftDay') : line ? 'leftTodayLine' : 'leftToday')
+}
+export const goesOn = (s: number) => t('goesOn', { day: new Intl.DateTimeFormat(lang, { dateStyle: 'long' }).format(new Date(s * 1000)) })
 /** A moment in full (the info panel) */
 export const full = (s: number) => new Intl.DateTimeFormat(lang, { dateStyle: 'long', timeStyle: 'short' }).format(new Date(s * 1000))

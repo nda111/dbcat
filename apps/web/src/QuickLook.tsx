@@ -10,12 +10,13 @@ import { cn } from 'cn'
 import { ChevronRight, Download, ExternalLink, Folder, Info, KeyRound, X } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { toast } from 'sonner'
 import { IconOf, sizeOf, typeOf } from './FileList'
-import { bytes, full, t, when } from './i18n'
+import { bytes, full, t, timeLeft, when } from './i18n'
 import { factsOf, type Fact } from './meta'
 import { hasShape, learnShape, shapeKept, type Shape } from './shape'
 import { listZip, readerOf, treeOf, type Branch } from './zip'
-import { hasKey, openFile, openLockedUrl, peek, previewUrl, files, sharedWith, shownAs, usesOf, vaultKey, whereIs, why, type Item, type Use } from './store'
+import { hasKey, openable, openFile, openLockedUrl, peek, previewUrl, files, sharedWith, shownAs, usesOf, vaultKey, whereIs, why, type Item, type Use } from './store'
 
 const MARGIN = 12
 const CHROME = 44 + 48 + 2 // (the header, the footer, the border: what's around the content)
@@ -105,7 +106,8 @@ export function QuickLook({ node, compact, info, onInfo, onClose }: { node: Item
             <AnimatePresence initial={false} mode="popLayout">
               <motion.span key={node.id} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={transitions.fast} className="min-w-0 flex-1 truncate text-sm font-medium" id="quick-look-name">{node.name}</motion.span>
             </AnimatePresence>
-            <Button size="icon-sm" variant="ghost" id="quick-look-info" aria-pressed={info} aria-label={t('info')} title={`${t('info')} (I)`} onClick={() => onInfo(!info)} className={cn(info && 'bg-selected text-primary')}><Info /></Button>
+            {/* (in the trash, only what it is: the server gives nothing of what's in it till it's restored) */}
+            {!node.trashed && <Button size="icon-sm" variant="ghost" id="quick-look-info" aria-pressed={info} aria-label={t('info')} title={`${t('info')} (I)`} onClick={() => onInfo(!info)} className={cn(info && 'bg-selected text-primary')}><Info /></Button>}
             <Button size="icon-sm" variant="ghost" id="quick-look-close" aria-label={t('close')} title={`${t('close')} (Space)`} onClick={onClose}><X /></Button>
           </header>
           <div className="relative min-h-0 flex-1" id="quick-look-content">
@@ -117,17 +119,14 @@ export function QuickLook({ node, compact, info, onInfo, onClose }: { node: Item
           </div>
           <footer className="flex h-12 shrink-0 items-center gap-2 border-t px-3">
             <span className="text-muted-foreground min-w-0 flex-1 truncate text-xs">{node.kind === 'file' ? `${typeOf(node)} · ${bytes(node.size ?? 0)} · ${when(node.changed)}` : [t('folder'), sizeOf(node) ?? '', when(node.changed)].filter(Boolean).join(' · ')}</span>
-            {node.kind === 'file' && <Button size="sm" variant="outline" id="quick-look-download" onClick={() => void openFile(node, true).catch(() => {})}><Download />{t('download')}</Button>}
-            {node.kind === 'file' && openable(node) && <Button size="sm" id="quick-look-open" onClick={() => void openFile(node).catch(() => {})}><ExternalLink />{t('open')}</Button>}
+            {node.kind === 'file' && !node.trashed && <Button size="sm" variant="outline" id="quick-look-download" onClick={() => void openFile(node, true).catch((e) => toast.error(why(e)))}><Download />{t('download')}</Button>}
+            {node.kind === 'file' && !node.trashed && openable(node) && <Button size="sm" id="quick-look-open" onClick={() => void openFile(node).catch((e) => toast.error(why(e)))}><ExternalLink />{t('open')}</Button>}
           </footer>
         </motion.section>
       )}
     </AnimatePresence>
   )
 }
-
-/** What the browser shows itself, in a tab of its own (not what the server keeps a download: a page, a drawing that could run) */
-export const openable = (n: Item) => { const as = shownAs(n), ext = n.name.split('.').pop()?.toLowerCase() ?? ''; return !!as && as !== 'zip' && !['svg', 'html', 'htm', 'xhtml'].includes(ext) && !/svg|html/.test(n.type ?? '') }
 
 /** What's being read, then shown: the spinner (if it takes a moment) fades out, and it fades in after. There at once (read before):
  *  no spinner and no fade of its own, it comes with the panel. `children`: given what to call once there's something to see */
@@ -266,23 +265,24 @@ function About({ n }: { n: Item }) {
   const [also, setAlso] = useState<string[]>([]), [used, setUsed] = useState<{ uses: Use[]; total: number } | null>(null)
   useEffect(() => {
     let on = true
-    const as = n.kind === 'file' && !n.locked ? shownAs(n) : null
+    const as = n.kind === 'file' && !n.locked && !n.trashed ? shownAs(n) : null
     setWhere(''); setSeen(null); setInside(null); setFacts(as && as !== 'text' ? null : [])
     setAlso([]); setUsed(null)
     void usesOf([n]).then((u) => { if (on) setUsed(u) }, () => {})
     void Promise.all((n.also ?? []).slice(0, 8).map((a) => files.get(a.node).then((x) => (x.name_locked ? t('lockedName') : x.name), () => null))).then((xs) => { if (on) setAlso(xs.filter((x): x is string => !!x)) })
     void whereIs(n).then((w) => { if (on) setWhere(w) }, () => {})
-    void sharedWith(n).then((x) => { if (on) setSeen(x) }, () => {})
-    if (n.kind === 'folder') void peek(n).then((l) => { if (on) setInside({ count: l.length, size: l.reduce((s, x) => s + (x.size ?? 0), 0) }) }, () => {})
+    if (!n.trashed) void sharedWith(n).then((x) => { if (on) setSeen(x) }, () => {})
+    if (n.kind === 'folder' && !n.trashed) void peek(n).then((l) => { if (on) setInside({ count: l.length, size: l.reduce((s, x) => s + (x.size ?? 0), 0) }) }, () => {})
     if (as && as !== 'text') void previewUrl(n).then((u) => factsOf(as, u, n.size ?? 0)).then((f) => { if (on) setFacts(f) }, () => { if (on) setFacts([]) })
     return () => { on = false }
   }, [n.id, n.object, n.changed])
   const rows: [string, React.ReactNode][] = [
     [t('type'), n.kind === 'folder' ? t('folder') : typeOf(n)],
-    ...(n.kind === 'file' ? [[t('size'), `${bytes(n.size ?? 0)} (${(n.size ?? 0).toLocaleString()} B)`] as [string, string]] : inside ? [[t('inside'), t('insideN', { n: String(inside.count), size: sizeOf(n) ?? bytes(inside.size) })] as [string, string]] : []),
+    ...(n.kind === 'file' ? [[t('size'), `${bytes(n.size ?? 0)} (${(n.size ?? 0).toLocaleString()} B)`] as [string, string]] : inside ? [[t('inside'), t('insideN', { n: String(inside.count), size: sizeOf(n) ?? bytes(inside.size) })] as [string, string]] : n.size != null ? [[t('size'), bytes(n.size)] as [string, string]] : []),
     [t('where'), where || '…'],
     [t('changed'), full(n.changed)], [t('made'), full(n.made)],
-    ...(n.trashed ? [[t('trash'), full(n.trashed)] as [string, string]] : []),
+    ...(n.trashed ? [[t('trashedAt'), full(n.trashed)] as [string, string]] : []),
+    ...(n.trashed && n.goes ? [[t('timeLeft'), `${timeLeft(n.goes)} (${full(n.goes)})`] as [string, string]] : []),
     [t('from'), n.from ?? t('you')],
     ...(seen ? [[t('isShared'), seen.people.length ? seen.people.join(', ') : t('noOne')] as [string, string], [t('link'), seen.links ? String(seen.links) : t('none')] as [string, string]] : []),
     [t('locked'), n.locked || n.name_locked ? t('yes') : t('no')],

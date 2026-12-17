@@ -56,7 +56,7 @@ export function Sidebar({ connected, onPicked }: { connected: boolean; /** one c
     <nav aria-label={t('places')} className="bg-muted flex h-full min-h-0 flex-col">
       {!onPicked && <SideHead logo={<Logo />} name="dbcat" />}
       <ScrollArea slim className="flex-1">
-        {connected && (
+        {connected && !s.absent && (
           <div className="flex flex-col gap-0.5 px-2 pt-1 pb-3">
             {row(v.kind === 'space' && v.space === 'files', <Folder />, t('myFiles'), () => to({ kind: 'space', space: 'files', trail: [] }), { id: 'nav-files', drop: mine && `folder ${mine.root.id}` })}
             <AnimatePresence initial={false}>{s.recent && grows('recent', row(v.kind === 'recent', <Clock />, t('recent'), () => to({ kind: 'recent' }), { id: 'nav-recent' }))}</AnimatePresence>
@@ -79,7 +79,7 @@ export function Sidebar({ connected, onPicked }: { connected: boolean; /** one c
         )}
       </ScrollArea>
       <div className="flex shrink-0 flex-col gap-0.5 border-t px-2 py-2">
-        {connected && u && (
+        {connected && !s.absent && u && (
           <div className="px-3 pt-1 pb-2 text-xs" id="usage" title={u.quota >= 0 ? `${Math.round(part * 100)}%` : undefined}>
             {u.quota >= 0 && (
               <div className="bg-foreground/15 mb-1.5 h-1.5 overflow-hidden rounded-full" role="meter" aria-valuemin={0} aria-valuemax={u.quota} aria-valuenow={u.used} aria-label={t('storage')}>

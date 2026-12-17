@@ -34,6 +34,7 @@ SERVER, HUB_PORT = free(), free()
 SRV, HUB = f'http://127.0.0.1:{SERVER}', f'http://hub.csw.localhost:{HUB_PORT}'
 PASSWORD = 'correct horse'
 failed = []
+others = []  # (other servers started on the way)
 
 
 def check(cond, msg):
@@ -100,12 +101,12 @@ try:
         page.goto(home)
         return page
 
-    def connect(page, name):
+    def connect(page, name, srv=SRV):
         page.click('#connect')
         page.wait_for_url(lambda u: u.startswith(f'{HUB}/connect/')); page.wait_for_load_state('load')
-        page.fill('#server', SRV); page.click('button'); page.wait_for_url(lambda u: u.startswith(SRV), timeout=15_000)
+        page.fill('#server', srv); page.click('button'); page.wait_for_url(lambda u: u.startswith(srv), timeout=15_000)
         page.wait_for_selector('#username', state='visible'); page.fill('#username', name); page.fill('#password', PASSWORD); page.keyboard.press('Enter')
-        page.wait_for_url(lambda u: u.startswith(f'{SRV}/connect?')); page.wait_for_selector('#go', state='visible'); page.click('#go')
+        page.wait_for_url(lambda u: u.startswith(f'{srv}/connect?')); page.wait_for_selector('#go', state='visible'); page.click('#go')
         page.wait_for_url(lambda u: u.startswith(home), timeout=15_000)
 
     def shot(page, name):
@@ -359,7 +360,7 @@ try:
     X.wait_for_selector('#list [data-place=here] [data-item][data-name="paper.pdf"]')
     check(X.locator('#nav-apps-bibcat').is_visible(), "bibcat's space, at the side under Apps, with the PDF it put there")
     act(X, 'paper.pdf', 'Move to…')
-    X.wait_for_selector('#drive-pick'); X.wait_for_selector('#drive-pick [data-drive-node="Papers"]')
+    X.wait_for_selector('#drive-pick'); X.wait_for_selector('#drive-pick [data-drive-place=here] [data-drive-node="Papers"]')
     X.click('#drive-pick-ok')
     X.wait_for_selector('#list [data-place=here] [data-item][data-name="paper.pdf"]', state='detached')
     check(boss.get(f"/api/bibcat/store/{paper['id']}/content").content == pdf, 'moved into My files: bibcat still reads it (by its id)')
@@ -397,6 +398,18 @@ try:
     X.wait_for_selector('#list [data-place=here] [data-name="secret.txt"] [aria-label=Locked]', timeout=20_000)
     sid = row(X, 'secret.txt').get_attribute('data-item')
     check(boss.get(f'/api/dbcat/store/{sid}').json().get('locked') is True, 'Shift+U: uploaded locked')
+    # (larger than a block of 8 MB, so some are whole ones: uploaded locked, and one already here locked)
+    whole_ = os.urandom(104 * 1024 * 1024 + 7); (files_dir / 'large.bin').write_bytes(whole_)
+    with X.expect_file_chooser() as fc: X.keyboard.press('Shift+U')
+    fc.value.set_files(str(files_dir / 'large.bin')); X.wait_for_selector('#list [data-place=here] [data-name="large.bin"] [aria-label=Locked]', timeout=180_000)
+    with X.expect_download(timeout=180_000) as dl: act(X, 'large.bin', 'Download')
+    check(pathlib.Path(dl.value.path()).read_bytes() == whole_, 'a large file uploaded locked: down again, the same bytes')
+    act(X, 'large.bin', 'Unlock'); X.wait_for_selector('#list [data-place=here] [data-name="large.bin"] [aria-label=Locked]', state='detached', timeout=180_000); lid_ = row(X, 'large.bin').get_attribute('data-item')
+    check(boss.get(f'/api/dbcat/store/{lid_}/content').content == whole_, '...unlocked: the same bytes on the server')
+    act(X, 'large.bin', 'Lock with my vault'); X.wait_for_selector('#list [data-place=here] [data-name="large.bin"] [aria-label=Locked]', timeout=180_000)
+    with X.expect_download(timeout=180_000) as dl: act(X, 'large.bin', 'Download')
+    check(boss.get(f'/api/dbcat/store/{lid_}').json()['locked'] is True and pathlib.Path(dl.value.path()).read_bytes() == whole_, '...and one already here locked: the same bytes')
+    boss.delete(f'/api/dbcat/store/{lid_}').raise_for_status(); boss.delete(f'/api/dbcat/store/{lid_}/forever').raise_for_status(); X.click('#refresh'); X.wait_for_selector('#list [data-place=here] [data-name="large.bin"]', state='detached')
     act(X, 'read me.txt', 'Unlock')
     X.wait_for_selector('#list [data-place=here] [data-name="read me.txt"] [aria-label=Locked]', state='detached', timeout=20_000)
     n = boss.get(f'/api/dbcat/store/{nid}').json()
@@ -404,12 +417,14 @@ try:
     # (the window Move opens, corecat's: folders made, renamed and put in the trash in it, one with a locked name too; called off, the list here has them so)
     made_ = boss.post('/api/dbcat/store/folders', json={'name': 'Locker'}).json()['id']; boss.post('/api/dbcat/store/folders', json={'name': 'Doomed'}); X.click('#refresh')
     X.wait_for_selector('#list [data-place=here] [data-name="Locker"]'); act(X, 'Locker', 'Lock with my vault'); X.wait_for_selector('#list [data-place=here] [data-name="Locker"] [aria-label=Locked], #list [data-place=here] [data-name="Locker"]'); X.wait_for_timeout(1200)
-    act(X, 'read me.txt', 'Move to…'); D = X.locator('#drive-pick'); D.locator('[data-drive-node="Locker"]').wait_for(); X.wait_for_timeout(500); shot(X, 'move.png')
-    D.locator('[data-drive-node="Locker"]').click(); X.keyboard.press('F2'); box = D.locator('[data-drive-naming]'); box.wait_for(); box.fill('Locker two'); X.keyboard.press('Enter'); D.locator('[data-drive-node="Locker two"]').wait_for()
+    act(X, 'read me.txt', 'Move to…'); D = X.locator('#drive-pick'); D.locator('[data-drive-place=here] [data-drive-node="Locker"]').wait_for(); X.wait_for_timeout(500); shot(X, 'move.png')
+    D.locator('[data-drive-place=here] [data-drive-node="Locker"]').click(); X.keyboard.press('F2'); box = D.locator('[data-drive-naming]'); box.wait_for(); box.fill('Locker two'); X.keyboard.press('Enter'); D.locator('[data-drive-place=here] [data-drive-node="Locker two"]').wait_for()
     kept_ = boss.get(f'/api/dbcat/store/{made_}').json(); check(kept_.get('name_locked') is True and 'Locker' not in kept_['name'], f"Move's window: a folder with a locked name renamed there, its name locked on the server still ({kept_['name'][:14]}…)")
-    D.get_by_role('button', name='New folder').click(); box.wait_for(); X.keyboard.press('Escape'); X.wait_for_timeout(400); check(D.count() == 1 and D.locator('[data-drive-node="New folder"]').count() == 0, '...Escape in a new folder\'s name: only that called off, the window stays')
-    D.get_by_role('button', name='New folder').click(); box.wait_for(); box.fill('From Move'); X.keyboard.press('Enter'); D.locator('[data-drive-node="From Move"]').wait_for(); X.wait_for_timeout(400)
-    D.locator('[data-drive-node="Doomed"]').click(); X.keyboard.press('Delete'); D.locator('[data-drive-node="Doomed"]').wait_for(state='detached'); X.wait_for_timeout(300)
+    D.get_by_role('button', name='New folder').click(); box.wait_for(); X.keyboard.press('Escape'); X.wait_for_timeout(400); check(D.count() == 1 and D.locator('[data-drive-place=here] [data-drive-node="New folder"]').count() == 0, '...Escape in a new folder\'s name: only that called off, the window stays')
+    D.get_by_role('button', name='New folder').click(); box.wait_for(); box.fill('From Move'); X.keyboard.press('Enter'); D.locator('[data-drive-place=here] [data-drive-node="From Move"]').wait_for(); X.wait_for_timeout(400)
+    look_ = D.get_by_role('textbox', name='Search'); look_.fill('pap'); D.locator('[data-drive-place=here] [data-drive-node="Papers"]').wait_for(); D.locator('[data-drive-place=here] [data-drive-node="Doomed"]').wait_for(state='detached'); X.wait_for_timeout(500); shot(X, 'move-search.png')
+    look_.fill(''); D.locator('[data-drive-place=here] [data-drive-node="Doomed"]').wait_for(); X.wait_for_timeout(400); check(True, '...a folder found by its name there, and back to where it was')
+    D.locator('[data-drive-place=here] [data-drive-node="Doomed"]').click(); X.keyboard.press('Delete'); D.locator('[data-drive-place=here] [data-drive-node="Doomed"]').wait_for(state='detached'); X.wait_for_timeout(300)
     X.click('#drive-pick-cancel'); D.wait_for(state='detached'); X.wait_for_selector('#list [data-place=here] [data-name="Doomed"]', state='detached'); X.wait_for_selector('#list [data-place=here] [data-name="From Move"]'); now_ = rows(X)
     check('Locker two' in now_ and 'Locker' not in now_ and 'Doomed' not in now_ and 'read me.txt' in now_, f'...called off: nothing moved, and the list here as it was left there ({now_})')
     for name in ('From Move', 'Locker two'): act(X, name, 'Move to the trash'); X.wait_for_selector(f'#list [data-place=here] [data-name="{name}"]', state='detached'); X.wait_for_timeout(400)
@@ -489,6 +504,52 @@ try:
     X.locator('[role=alertdialog] button, #confirm button').filter(has_text='Delete for good').click()
     X.wait_for_selector('#list-empty')
     check(True, 'deleted for good, asked first')
+
+    # ---------- the trash: how long each thing is kept still ----------
+    import sqlite3, datetime
+    def put4(name, raw):
+        h_ = hashlib.sha256(raw).hexdigest(); u_ = boss.post('/api/dbcat/store/uploads', json={'name': name, 'size': len(raw), 'type': 'text/plain', 'blocks': [[h_, len(raw)]], 'sha256': h_}); u_.raise_for_status(); u_ = u_.json()
+        if h_ in u_['missing']: boss.put(f"/api/dbcat/store/uploads/{u_['upload']}/blocks/{h_}", content=raw, headers={'Content-Type': 'application/octet-stream'}).raise_for_status()
+        return boss.post(f"/api/dbcat/store/uploads/{u_['upload']}/done", json={}).json()['id']
+    noon_ = datetime.datetime.combine(datetime.date.today(), datetime.time(12))
+    LEFT = {'fresh.txt': None, 'twelve.txt': 12, 'three.txt': 3, 'one.txt': 1, 'last.txt': 0, 'late.txt': -1}
+    ids_ = {n_: put4(n_, f'left {n_}'.encode()) for n_ in LEFT}; ids_['Old things'] = boss.post('/api/dbcat/store/folders', json={'name': 'Old things'}).json()['id']; LEFT['Old things'] = 5
+    boss.post('/api/dbcat/store/folders', json={'name': 'inside', 'parent': ids_['Old things']}).raise_for_status()
+    for i_ in ids_.values(): boss.delete(f'/api/dbcat/store/{i_}').raise_for_status()
+    db_ = sqlite3.connect(next(x for x in pathlib.Path(data).rglob('*.db') if b'store_nodes' in x.read_bytes() or pathlib.Path(f'{x}-wal').exists()), timeout=20)
+    for n_, d_ in LEFT.items():
+        if d_ is not None: db_.execute('update store_nodes set trashed = ? where id = ?', ((noon_ + datetime.timedelta(days=d_ - 30)).timestamp(), ids_[n_]))
+    db_.commit(); db_.close()
+    G = browse(); connect(G, 'boss'); G.wait_for_selector('#nav-trash'); G.wait_for_selector('#columns'); check(G.locator('[data-col=goes]').count() == 0 and G.locator('[data-col=changed]').inner_text() == 'Modified', 'My files: no Time left, and Modified'); G.click('#nav-trash'); row(G, 'fresh.txt').wait_for(); G.wait_for_timeout(700)
+    left_ = lambda page=G: page.locator('#list [data-place=here] [data-item]').evaluate_all("rs => Object.fromEntries(rs.filter(r => r.querySelector('[data-left]')).map(r => [r.dataset.name, r.querySelector('[data-left]').textContent + (r.querySelector('[data-left=soon]') ? ' !' : '')]))")
+    WANT = {'fresh.txt': '30 days', 'twelve.txt': '12 days', 'three.txt': '3 days !', 'one.txt': '1 day !', 'last.txt': 'Today !', 'late.txt': 'Today !', 'Old things': '5 days'}
+    got_ = {k_: v_ for k_, v_ in left_().items() if k_ in WANT}; check(got_ == WANT, f'the trash: how long each is kept still, a folder too, three days or fewer marked ({got_})')
+    heads_ = G.locator('#columns [data-col]').evaluate_all('hs => hs.map(h => h.innerText.trim())'); check(heads_ == ['Name', 'Size', 'Type', 'Deleted', 'Time left'], f'a column at the right end, and Deleted for when it was put there ({heads_})')
+    tip_ = row(G, 'twelve.txt').locator('[data-left]').get_attribute('title'); day_ = noon_ + datetime.timedelta(days=12); check(tip_ == f"Deleted for good on {day_:%B} {day_.day}, {day_.year}", f'its tooltip: the day ({tip_})'); shot(G, 'trash.png')
+    mine2_ = lambda page=G: [n_ for n_ in rows(page) if n_ in WANT]
+    G.click('#columns [data-sort=goes]'); G.wait_for_timeout(600); up_ = mine2_(); G.click('#columns [data-sort=goes]'); G.wait_for_timeout(600); down_ = mine2_()
+    check(up_ == ['Old things', 'late.txt', 'last.txt', 'one.txt', 'three.txt', 'twelve.txt', 'fresh.txt'] and down_ == ['Old things', 'fresh.txt', 'twelve.txt', 'three.txt', 'one.txt', 'last.txt', 'late.txt'], f'sorted by it, soonest first, and the other way ({up_}, {down_})')
+    G.click('#nav-files'); G.wait_for_selector('#columns [data-col=goes]', state='detached'); G.wait_for_timeout(500); check(G.locator('#columns [data-sort=name] [data-arrow=up]').count() == 1, 'back in My files: no such column, and the order chosen there as it was'); G.click('#nav-trash'); row(G, 'fresh.txt').wait_for(); G.wait_for_timeout(600); check(mine2_() == down_, "the trash's own order kept")
+    # (hidden and shown as the others; kept)
+    G.click('#columns-menu'); G.get_by_role('menuitem', name='Time left').click(); G.wait_for_selector('#columns [data-col=goes]', state='detached'); G.reload(); G.wait_for_selector('#nav-trash'); G.click('#nav-trash'); row(G, 'fresh.txt').wait_for(); G.wait_for_timeout(600); gone_ = G.locator('#columns [data-col=goes]').count() == 0
+    G.click('#columns-menu'); G.get_by_role('menuitem', name='Time left').click(); G.wait_for_selector('#columns [data-col=goes]'); G.wait_for_timeout(500); check(gone_ and left_()['twelve.txt'] == '12 days', 'hidden (still so after a reload), and shown again')
+    # (columns kept from before there was this one: shown to begin with)
+    G.evaluate("() => localStorage.setItem('dbcat:columns', JSON.stringify({ shown: ['name', 'size'], widths: { size: 80 } }))"); G.reload(); G.wait_for_selector('#nav-trash'); G.click('#nav-trash'); G.wait_for_selector('#columns [data-col=goes]'); G.wait_for_timeout(500); heads_ = G.locator('#columns [data-col]').evaluate_all('hs => hs.map(h => h.dataset.col)'); check(heads_ == ['name', 'size', 'goes'], f'columns chosen before: as they were, and this one ({heads_})')
+    # (Info)
+    row(G, 'twelve.txt').click(); G.keyboard.press('i'); G.wait_for_selector('#quick-look-about >> text=My files'); said_ = G.inner_text('#quick-look-about'); check('Time left' in said_ and '12 days (' in said_ and 'Deleted' in said_, 'Info: how long, and the day'); check('My files' in said_ and 'Shared' not in said_ and G.locator('#quick-look-download, #quick-look-open, #quick-look-info').count() == 0, '...where it was, and nothing that only works once it is restored'); G.wait_for_timeout(400); shot(G, 'trash-info.png'); G.keyboard.press('Escape'); G.wait_for_selector('#quick-look', state='detached')
+    # (the grid, and a phone: with the second line)
+    G.click('#view'); G.wait_for_selector('#list [data-place=here] [role=listbox].grid'); G.wait_for_timeout(500); got_ = row(G, 'twelve.txt').inner_text(), row(G, 'last.txt').inner_text(); check('12 days left' in got_[0] and 'Goes today' in got_[1], f'the grid: under its name ({got_})'); shot(G, 'trash-grid.png'); G.click('#view'); G.wait_for_timeout(500)
+    G.set_viewport_size({'width': 390, 'height': 780}); G.wait_for_timeout(800); got_ = row(G, 'one.txt').inner_text(); check('B · 1 day left' in got_ and G.evaluate('() => document.documentElement.scrollWidth') == 390, f'a phone: with the second line ({got_!r})'); check(G.locator('#picked-bar').count() == 1 and G.locator('#picked-download').count() == 0, '...one picked there: no Download, which the trash has none of'); shot(G, 'trash-phone.png'); G.set_viewport_size({'width': 1200, 'height': 780}); G.wait_for_timeout(500)
+    # (the page left open past midnight; then the server's setting changed)
+    G.clock.set_fixed_time(noon_ + datetime.timedelta(days=1)); G.click('#refresh'); G.wait_for_timeout(900); got_ = left_(); check(got_['twelve.txt'] == '11 days' and got_['one.txt'] == 'Today !', f"the next day, looked at again: a day fewer ({got_['twelve.txt']}, {got_['one.txt']})")
+    G.clock.set_fixed_time(datetime.datetime.now()); was_ = boss.get('/api/core/admin/storage').json(); boss.put('/api/core/admin/storage', json={'store_trash_days': 40}).raise_for_status(); G.click('#refresh'); G.wait_for_timeout(900); got_ = left_(); check(got_['twelve.txt'] == '22 days' and got_['fresh.txt'] == '40 days', f"the server's setting changed: by the new one ({got_['twelve.txt']}, {got_['fresh.txt']})"); boss.put('/api/core/admin/storage', json={'store_trash_days': 30}).raise_for_status()
+    # (a server that doesn't say: no column)
+    def older_(r):
+        a_ = r.fetch(); j_ = a_.json(); [n_.pop('goes', None) for n_ in j_['nodes']]; r.fulfill(response=a_, json=j_)
+    G.context.route('**/store/trash', older_); G.click('#refresh'); G.wait_for_selector('#columns [data-col=goes]', state='detached'); G.wait_for_timeout(400); check(left_() == {} and G.locator('[data-col=changed], [data-col=size]').count() >= 1, 'a server that doesn’t say: no such column'); G.context.close()
+    K_ = browse('ko-KR', 'dark'); connect(K_, 'boss'); K_.click('#nav-trash'); row(K_, 'fresh.txt').wait_for(); K_.wait_for_timeout(700); got_ = left_(K_); heads_ = K_.locator('#columns [data-col]').evaluate_all('hs => hs.map(h => h.innerText.trim())'); check(got_['twelve.txt'] == '12일' and got_['last.txt'] == '오늘 !' and heads_[-2:] == ['삭제한 날', '남은 기한'], f'in Korean ({heads_}, {got_})'); shot(K_, 'trash-ko-dark.png')
+    K_.set_viewport_size({'width': 390, 'height': 780}); K_.wait_for_timeout(800); shot(K_, 'trash-ko-phone.png'); K_.context.close()
+    for i_ in ids_.values(): boss.delete(f'/api/dbcat/store/{i_}/forever').raise_for_status()
 
     # ---------- the quick look's shape, and the trash while it's open ----------
     from PIL import Image
@@ -885,6 +946,151 @@ try:
     for n_ in boss.get('/api/dbcat/store').json()['nodes']:
         if n_['name'] == 'stoat folder' or n_['id'] == boss.get(f'/api/dbcat/store/{mine_}').json()['path'][1]['id']: boss.delete(f"/api/dbcat/store/{n_['id']}").raise_for_status()
 
+    # ---------- a download leaves the page as it is: no circle over it, from each place that has one; and one the server refuses ----------
+    put2 = lambda name, text: httpx_put(boss, name, text)
+    def httpx_put(who, name, text, parent=None):
+        raw = text.encode(); h_ = hashlib.sha256(raw).hexdigest()
+        u_ = who.post('/api/dbcat/store/uploads', json={'name': name, 'size': len(raw), 'type': 'text/plain', 'blocks': [[h_, len(raw)]], 'sha256': h_, **({'parent': parent} if parent else {})}); u_.raise_for_status(); u_ = u_.json()
+        if h_ in u_['missing']: who.put(f"/api/dbcat/store/uploads/{u_['upload']}/blocks/{h_}", content=raw, headers={'Content-Type': 'application/octet-stream'}).raise_for_status()
+        return who.post(f"/api/dbcat/store/uploads/{u_['upload']}/done", json={}).json()['id']
+    dl_dir = boss.post('/api/dbcat/store/folders', json={'name': 'Saved from here'}).json()['id']
+    for n_ in ('one.txt', 'two.txt', 'three.txt'): httpx_put(boss, n_, f'this is {n_}', dl_dir)
+    V = browse(); connect(V, 'boss'); row(V, 'Saved from here').wait_for(); V.dblclick('#list [data-place=here] [data-name="Saved from here"]'); row(V, 'two.txt').wait_for(); V.wait_for_timeout(900)
+    V.evaluate("""() => { window.same = document.querySelector('#list [data-place=here] [data-name="one.txt"]'); window.seen = { frames: 0, covered: 0, dim: 0 }
+      const at = () => { const o = window.seen; o.frames++; if (document.querySelector('.corecat-loading, .corecat-loading-leaving, .corecat-loading-cover')) o.covered++; if (+getComputedStyle(document.body).opacity < 1 || +getComputedStyle(document.querySelector('#root')).opacity < 1) o.dim++; requestAnimationFrame(at) }; requestAnimationFrame(at) }""")
+    def stays(what, do, page=V, name='two.txt', keeps=lambda p: True):
+        page.evaluate('() => { window.seen.frames = window.seen.covered = window.seen.dim = 0 }')
+        with page.expect_download() as d_: do()
+        page.wait_for_timeout(1100); o = page.evaluate('() => window.seen')
+        check(pathlib.Path(d_.value.path()).read_text() == f'this is {name}' and d_.value.suggested_filename == name and o['frames'] > 20 and o['covered'] == 0 and o['dim'] == 0 and page.evaluate('() => window.same.isConnected') and keeps(page), f'{what}: downloaded, the page as it was ({o})')
+    chosen = lambda p: row(p, 'two.txt').get_attribute('aria-selected') == 'true'
+    stays('a double click', lambda: V.dblclick('#list [data-place=here] [data-name="two.txt"]'), keeps=chosen)
+    stays('the menu', lambda: act(V, 'two.txt', 'Download'))
+    V.keyboard.press('Escape'); row(V, 'two.txt').click(); V.keyboard.press('Space'); V.wait_for_selector('#quick-look'); V.wait_for_timeout(700)
+    stays('the quick look', lambda: V.click('#quick-look-download'), keeps=lambda p: p.locator('#quick-look').count() == 1 and chosen(p))
+    V.keyboard.press('Space'); V.wait_for_selector('#quick-look', state='detached')
+    # (a few, one right after another: each comes)
+    got = []; V.on('download', lambda d: got.append(d.suggested_filename)); V.evaluate('() => { window.seen.covered = 0 }')
+    for n_ in ('one.txt', 'two.txt', 'three.txt'): act(V, n_, 'Download')
+    for _ in range(40):
+        if len(got) == 3: break
+        V.wait_for_timeout(100)
+    V.wait_for_timeout(700); check(sorted(got) == ['one.txt', 'three.txt', 'two.txt'] and V.evaluate('() => window.seen.covered') == 0, f'three, one right after another: all three, the page as it was ({got})')
+    # (an earlier version, in its dialog)
+    two_ = [n for n in boss.get('/api/dbcat/store', params={'folder': dl_dir}).json()['nodes'] if n['name'] == 'two.txt'][0]['id']; raw_ = b'this is newer'; h_ = hashlib.sha256(raw_).hexdigest()
+    u_ = boss.post('/api/dbcat/store/uploads', json={'name': 'two.txt', 'size': len(raw_), 'type': 'text/plain', 'blocks': [[h_, len(raw_)]], 'sha256': h_, 'replace': two_}); u_.raise_for_status(); u_ = u_.json()
+    if h_ in u_['missing']: boss.put(f"/api/dbcat/store/uploads/{u_['upload']}/blocks/{h_}", content=raw_, headers={'Content-Type': 'application/octet-stream'}).raise_for_status()
+    boss.post(f"/api/dbcat/store/uploads/{u_['upload']}/done", json={}).raise_for_status(); V.click('#refresh'); V.wait_for_timeout(900)
+    act(V, 'two.txt', 'Versions'); V.wait_for_selector('[role=dialog] >> text=Download'); V.wait_for_timeout(600)
+    stays('an earlier version, in its dialog', lambda: V.locator('[role=dialog]').get_by_role('button', name='Download').last.click(), keeps=lambda p: p.locator('[role=dialog]').count() == 1)
+    V.keyboard.press('Escape'); V.wait_for_timeout(500)
+    # (refused: an address the server takes no more (its real answer), and no answer at all: the page stays, and it's told)
+    import re as re_
+    def refused(what, how):
+        V.context.route(re_.compile(r'/api/core/files/blob/'), how); at_ = V.url; V.evaluate('() => { window.seen.covered = window.seen.dim = 0 }'); toasts = V.locator('[data-sonner-toast]'); V.wait_for_function("() => !document.querySelector('[data-sonner-toast]')", timeout=15_000)
+        V.dblclick('#list [data-place=here] [data-name="one.txt"]'); V.wait_for_selector('[data-sonner-toast]', timeout=10_000); words = toasts.first.inner_text(); V.wait_for_timeout(1000); o = V.evaluate('() => window.seen && ({ ...window.seen, same: window.same.isConnected })')
+        check(V.url == at_ and o and o['covered'] == 0 and o['dim'] == 0 and o['same'] and 'download' in words.lower(), f'{what}: the page stays, and it is told ({words!r}, {o})'); V.context.unroute(re_.compile(r'/api/core/files/blob/'))
+    refused('an address the server refuses', lambda r: r.continue_(url=re_.sub(r'/blob/[^?]+', '/blob/not-a-good-one', r.request.url)))
+    refused('a server that gives no answer', lambda r: r.abort())
+    stays('and after that, once more', lambda: V.dblclick('#list [data-place=here] [data-name="three.txt"]'), name='three.txt')
+    # (a phone: the bar over what's picked)
+    V.set_viewport_size({'width': 390, 'height': 780}); V.wait_for_timeout(700); V.evaluate("""() => { window.same = document.querySelector('#list [data-place=here] [data-name="one.txt"]') }"""); V.wait_for_selector('#picked-download'); V.wait_for_timeout(400)
+    stays("a phone, the bar's", lambda: V.click('#picked-download'), name='three.txt', keeps=lambda p: p.locator('#picked-bar').count() == 1)
+    V.context.close(); boss.delete(f'/api/dbcat/store/{dl_dir}').raise_for_status()
+
+    # ---------- what others put there: never a page of dbcat's (opened from the vault, its bytes have this page's own origin), and names with markup only words ----------
+    cat_ = httpx.Client(base_url=SRV); cat_.post('/api/core/login', json={'username': 'ann', 'password': PASSWORD}).raise_for_status(); EVIL = '<b class=evil>x<img src=nowhere onerror=evil=1>'
+    def put3(who, name, raw, type_, parent=None):
+        h_ = hashlib.sha256(raw).hexdigest(); u_ = who.post('/api/dbcat/store/uploads', json={'name': name, 'size': len(raw), 'type': type_, 'blocks': [[h_, len(raw)]], 'sha256': h_, **({'parent': parent} if parent else {})}); u_.raise_for_status(); u_ = u_.json()
+        if h_ in u_['missing']: who.put(f"/api/dbcat/store/uploads/{u_['upload']}/blocks/{h_}", content=raw, headers={'Content-Type': 'application/octet-stream'}).raise_for_status()
+        return who.post(f"/api/dbcat/store/uploads/{u_['upload']}/done", json={}).json()['id']
+    both_ = boss.post('/api/dbcat/store/folders', json={'name': 'Together'}).json()['id']; boss.put(f'/api/dbcat/store/{both_}/shares/ann', json={'role': 'editor'}).raise_for_status()
+    js_ = "localStorage.setItem('evil', origin)"
+    page_ = f'<!doctype html><title>quiet</title><h1 id=x>a page</h1><script>{js_}</script><img src=nothing onerror="{js_}">'.encode(); xh_ = f'<html xmlns="http://www.w3.org/1999/xhtml"><body><h1 id="x">a page</h1><script>{js_}</script></body></html>'.encode()
+    svg_ = f'<svg xmlns="http://www.w3.org/2000/svg" width="80" height="60"><rect width="80" height="60" fill="red"/><script>{js_}</script></svg>'.encode()
+    BAD = {'a.pdf': (page_, 'Text/HTML'), 'b.txt': (xh_, 'application/xml'), 'c.png': (svg_, 'image/SVG+xml'), 'd.html': (page_, 'text/html'), 'e.svg': (svg_, 'image/svg+xml'), 'f.txt': (page_, 'text/html ; charset=utf-8'), 'g.md': (xh_, 'text/xml'), 'h.txt': (page_ + b' ', ''), 'i.pdf': (page_, 'application/pdf, text/html')}
+    GOOD = {'plain.txt': (page_ + b'as text', 'text/plain'), 'notes.md': (b'# notes', 'Text/Markdown')}
+    for n_, (raw_, type_) in (BAD | GOOD).items(): put3(cat_, n_, raw_, type_, both_)
+    Z = browse(); connect(Z, 'boss'); row(Z, 'Together').wait_for(); Z.dblclick('#list [data-place=here] [data-name="Together"]'); row(Z, 'a.pdf').wait_for(); Z.wait_for_timeout(600)
+    def picks_all(): Z.locator('#list [role=listbox]').last.focus(); Z.keyboard.press('Control+a'); Z.wait_for_timeout(300)
+    picks_all(); act(Z, 'a.pdf', 'Add to favourites'); Z.wait_for_function(f"() => document.querySelectorAll('[data-star]').length >= {len(BAD) + len(GOOD)}"); Z.wait_for_timeout(600)
+    def opened(name):  # (pressed at the side, as a favourite: what opens in a tab, and what's saved)
+        pages_, saved_ = [], []; a_, b_ = (lambda p_: pages_.append(p_)), (lambda d_: saved_.append(d_)); Z.context.on('page', a_); Z.on('download', b_)
+        Z.locator('[data-star]', has_text=name).first.click(); Z.wait_for_timeout(900); kinds_ = []
+        for p_ in pages_:
+            if p_.is_closed(): continue
+            try: kinds_.append(p_.evaluate("() => document.contentType + (document.querySelector('#x, svg, script') ? ' with its markup' : '')"))
+            except Exception as e: kinds_.append('?')
+            p_.close()
+        Z.context.remove_listener('page', a_); Z.remove_listener('download', b_); return kinds_, len(saved_)
+    for how_ in ('as they are', 'locked with the vault'):
+        if how_ != 'as they are':
+            picks_all(); act(Z, 'a.pdf', 'Lock with'); Z.wait_for_selector('#vault-password'); Z.wait_for_timeout(400); Z.fill('#vault-password', 'vault words'); Z.fill('#vault-again', 'vault words') if Z.locator('#vault-again').count() else None; Z.click('#vault-go')
+            Z.wait_for_function(f"() => document.querySelectorAll('#list [data-place=here] [aria-label=Locked]').length === {len(BAD) + len(GOOD)}", timeout=60_000); Z.wait_for_timeout(900)
+        was_ = {n_: opened(n_) for n_ in BAD}; check(all(v_ == ([], 1) for v_ in was_.values()), f'files by another, pages and drawings under any name and type, {how_}: only downloaded, none a page ({was_})')
+        was_ = {n_: opened(n_) for n_ in GOOD}; check(all(v_ == (['text/plain'], 0) for v_ in was_.values()), f'and texts, {how_}: opened, as text only ({was_})')
+        Z.locator('#list [role=listbox]').last.focus(); Z.keyboard.press('Escape'); Z.wait_for_timeout(300)  # (one at a time)
+        offered_ = {n_: any(x.split('\n')[0] == 'Open' for x in menu_of(Z, n_)) for n_ in BAD | GOOD}; check(offered_ == {n_: n_ in GOOD for n_ in BAD | GOOD}, f'Open in a new tab offered, {how_}: only for what opens ({[k for k, v in offered_.items() if v]})')
+        row(Z, 'e.svg').click(); Z.keyboard.press('Space'); Z.wait_for_function("() => { const i = document.querySelector('#quick-look img'); return i && i.naturalWidth > 0 }", timeout=15_000); check(True, f'an SVG, {how_}: still looked at, as a picture'); Z.keyboard.press('Space'); Z.wait_for_selector('#quick-look', state='detached'); Z.keyboard.press('Escape')
+    check(Z.evaluate("() => localStorage.getItem('evil')") is None, 'and nothing of theirs ran here')
+    # (names with markup: a file, a folder, a person, a zip's, a PDF's own words)
+    import zipfile, io
+    cat_.put('/api/core/me/name', json={'name': '<b class=evil>x'}).raise_for_status(); boss.put(f'/api/dbcat/store/{both_}/shares/ann', json={'role': 'viewer'}).raise_for_status()
+    z_ = io.BytesIO(); zf_ = zipfile.ZipFile(z_, 'w'); zf_.writestr(f'{EVIL}/{EVIL}.txt', 'x'); zf_.close()
+    pdf_ = f"%PDF-1.4\\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>endobj\\n4 0 obj<</Author({EVIL})/Title({EVIL})>>endobj\\ntrailer<</Root 1 0 R/Info 4 0 R>>\\n%%EOF".encode()
+    from_ = cat_.post('/api/dbcat/store/folders', json={'name': f'{EVIL} theirs'}).json()['id']; put3(cat_, f'{EVIL}.txt', b'x', 'text/plain', from_); put3(cat_, f'{EVIL}.zip', z_.getvalue(), 'application/zip', from_); put3(cat_, f'{EVIL}.pdf', pdf_, 'application/pdf', from_); put3(cat_, f'{EVIL}.weird', b'x', EVIL, from_)
+    cat_.put(f'/api/dbcat/store/{from_}/shares/boss', json={'role': 'viewer'}).raise_for_status(); cat_.post(f'/api/dbcat/store/{from_}/link', json={})
+    clean = lambda: Z.evaluate("() => !window.evil && !document.querySelector('.evil, img[src=nowhere]')"); said_ = {}
+    def look(what): Z.wait_for_timeout(700); said_[what] = (clean(), '<b class=evil>' in Z.inner_text('body'))
+    Z.click('#refresh'); Z.click('#nav-shared'); row(Z, 'Together').or_(Z.locator('#list [data-place=here] [data-item]')).first.wait_for(); look('shared, by whom')
+    Z.locator('#list [data-place=here] [data-item]').first.dblclick(); Z.wait_for_function("() => document.querySelectorAll('#list [data-place=here] [data-item]').length === 4"); look('its files, the path')
+    for k_ in range(4):
+        Z.locator('#list [data-place=here] [data-item]').nth(k_).click(); Z.keyboard.press('Space'); Z.wait_for_selector('#quick-look'); Z.wait_for_timeout(800); look(f'looked at {k_}'); Z.keyboard.press('i'); Z.wait_for_timeout(500); look(f'info {k_}'); Z.keyboard.press('i'); Z.keyboard.press('Space'); Z.wait_for_selector('#quick-look', state='detached')
+    Z.locator('#list [data-place=here] [data-item]').first.click(button='right'); look('a menu'); Z.keyboard.press('Escape')
+    Z.keyboard.press('Control+f'); Z.keyboard.type('<b class'); Z.wait_for_function("() => document.querySelectorAll('#list [data-place=here] mark').length >= 4"); look('searched for'); Z.keyboard.press('Escape'); Z.wait_for_timeout(500)
+    Z.locator('aside').get_by_text('Mailbox').click(); Z.wait_for_selector('[role=dialog]'); look('the mailbox'); Z.keyboard.press('Escape'); Z.wait_for_timeout(500)
+    Z.click('#nav-files'); row(Z, 'Together').wait_for(); act(Z, 'Together', 'Share'); Z.wait_for_selector('[role=dialog]'); Z.wait_for_function("() => document.querySelector('[role=dialog]').textContent.includes('<b class')"); look('shared with'); Z.keyboard.press('Escape'); Z.wait_for_timeout(400)
+    mine_ = boss.post('/api/dbcat/store/folders', json={'name': f'{EVIL} mine'}).json()['id']; Z.click('#refresh'); row(Z, 'Together').wait_for(); Z.wait_for_timeout(500); Z.locator('#list [data-place=here] [data-item]', has_text=' mine').first.click(); Z.keyboard.press('Delete'); look('told of the trash'); Z.click('#nav-trash'); look('the trash')
+    check(all(a for a, _ in said_.values()) and sum(b for _, b in said_.values()) >= 12, f'names with markup, wherever they are shown: words, never markup ({said_})')
+    Z.evaluate("() => localStorage.removeItem('evil')")
+    # (an editor: nothing of locking in what's shared with them, it's the owner's)
+    cat_.put('/api/core/me/name', json={'name': 'Ann'}); boss.put(f'/api/dbcat/store/{both_}/shares/ann', json={'role': 'editor'}).raise_for_status(); Z.context.close()
+    E_ = browse(); connect(E_, 'ann'); E_.click('#nav-shared'); row(E_, 'Together').dblclick(); E_.wait_for_selector('#upload'); E_.wait_for_timeout(900); E_.locator('#list').click(button='right', position={'x': 400, 'y': 620}); E_.wait_for_selector('[role=menuitem]'); m_ = [x.strip() for x in E_.get_by_role('menuitem').all_text_contents()]; E_.keyboard.press('Escape'); E_.wait_for_timeout(300)
+    E_.evaluate("() => { window.took = 0; HTMLInputElement.prototype.click = function () { window.took++ } }"); E_.keyboard.press('Shift+U'); took_ = E_.evaluate('() => window.took')
+    check(any(x.startswith('Upload') for x in m_) and not any(x.startswith('Upload locked') for x in m_) and took_ == 0, f"an editor, in what's shared: uploads, but not locked ({m_})"); E_.context.close()
+    boss.post('/api/dbcat/store/trash/empty', json={}); [boss.delete(f'/api/dbcat/store/{x_}') for x_ in (both_,)]; cat_.delete(f'/api/dbcat/store/{from_}')
+
+    # ---------- a server with no dbcat (one not updated yet), updated while the page is open; and one where it's turned off ----------
+    port2 = free(); srv2, data2 = f'http://127.0.0.1:{port2}', tempfile.mkdtemp(prefix='dbcat-srv2-')
+    def serve2(with_dbcat):
+        code = SERVE.replace(repr(data), repr(data2)).replace(f'{SERVER}', f'{port2}')
+        if not with_dbcat: code = code.replace('apps=[dbcat.app, bibcat]', 'apps=[bibcat]')
+        assert str(port2) in code and repr(data2) in code and ('apps=[bibcat]' in code) != with_dbcat
+        others.append(subprocess.Popen([str(ROOT / '.venv/bin/python'), '-c', code], cwd=str(ROOT), env={**env, 'CORECAT_NO_UPDATES': '1', 'CORECAT_NO_MDNS': '1', 'CORECAT_NO_TAILSCALE': '1', 'CORECAT_NO_DIALOG': '1'}))
+        for _ in range(100):
+            try: httpx.get(f'{srv2}/api/core/server'); return
+            except httpx.HTTPError: time.sleep(.3)
+        raise AssertionError('the second server never came up')
+    serve2(False)
+    admin2 = httpx.Client(base_url=srv2); admin2.post('/api/core/setup', json={'username': 'boss', 'password': PASSWORD}).raise_for_status(); admin2.post('/api/core/login', json={'username': 'boss', 'password': PASSWORD}).raise_for_status()
+    N = browse(); connect(N, 'boss', srv2); N.wait_for_selector('#absent[data-why=none]'); N.wait_for_timeout(500); shot(N, 'absent.png')
+    said = N.inner_text('#absent'); check('have dbcat yet' in said and 'hubcat server 1.5 or later' in said and 'Try again' in said, f'a server with no dbcat: said so, and what it comes with ({said!r})')
+    needs = '#upload, #new-folder, #search, #list, #nav-files, #nav-trash, #usage'
+    def nothing_opens(page):
+        for k_ in ('Shift+N', 'Control+f', '/', 'Control+l'): page.keyboard.press(k_)
+        page.evaluate("""() => { window.took = 0; HTMLInputElement.prototype.click = function () { window.took++ } }"""); page.keyboard.press('u'); page.keyboard.press('Shift+U')
+        took = page.evaluate("""() => { const dt = new DataTransfer(); dt.items.add(new File(['x'], 'x.txt')); const e = new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt }); document.body.dispatchEvent(e); return window.took + (e.defaultPrevented ? 1 : 0) }""")
+        page.wait_for_timeout(300); return page.locator(needs).count() == 0 and page.locator('[role=dialog], #path-field').count() == 0 and took == 0
+    check(nothing_opens(N), 'no New folder, Upload, search or places there, nor by their keys, nor a file dropped')
+    N.set_viewport_size({'width': 390, 'height': 780}); N.wait_for_timeout(600); shot(N, 'absent-phone.png'); wide = N.evaluate('() => document.documentElement.scrollWidth'); check(wide == 390 and N.locator('#absent').is_visible(), f'a phone: the same, nothing cut ({wide})'); N.set_viewport_size({'width': 1200, 'height': 780})
+    others[-1].terminate(); others[-1].wait(timeout=20); N.click('#try-again'); N.wait_for_selector('[data-sonner-toast]', timeout=30_000); check(N.locator('#absent[data-why=none]').count() == 1, 'stopped to be updated, Try again: told it can\'t be reached, what was said stays')
+    serve2(True); N.wait_for_selector('#try-again:not([disabled])', timeout=30_000); N.click('#try-again'); N.wait_for_selector('#list-empty', timeout=30_000); check(N.locator('#upload').is_visible() and N.locator('#nav-files').is_visible() and N.locator('#absent').count() == 0, 'updated, Try again: My files, without loading the page again')
+    # (turned off there by its admin: not told to update)
+    admin2.put('/api/core/admin/apps/dbcat', json={'on': False}).raise_for_status(); N.click('#refresh'); N.wait_for_selector('#absent[data-why=off]'); N.wait_for_timeout(400); shot(N, 'turned-off.png')
+    said = N.inner_text('#absent'); check('turned off on this server' in said and 'hubcat' not in said and nothing_opens(N), f'turned off by the admin: told that, nothing of updating ({said!r})')
+    admin2.put('/api/core/admin/apps/dbcat', json={'on': True}).raise_for_status(); N.click('#try-again'); N.wait_for_selector('#list-empty'); check(N.locator('#absent').count() == 0, 'on again, Try again: My files')
+    N.context.close()
+
     browser.close()
 
     # (the browser's own Back, through an extension, as the phone's button does: it passes over steps made with no press, which Playwright's
@@ -1024,6 +1230,7 @@ except Exception:
             except Exception: pass
     raise
 finally:
+    for s_ in others: s_.kill()
     if globals().get('p'): p.stop()
     server.terminate()
 

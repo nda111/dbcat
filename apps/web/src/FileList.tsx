@@ -15,16 +15,16 @@ import { cn } from 'cn'
 import { ArrowUp, Check, Columns3, Folder, Link2, Lock, MoreVertical, MoveHorizontal, Star, Users } from 'lucide-react'
 import { endingOf, kindOf } from './kinds'
 import { AnimatePresence, motion, useIsPresent } from 'motion/react'
-import { createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from 'react'
+import { createContext, Fragment, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from 'react'
 import { drag, dropOf } from './drag'
 import { FadeText } from './FadeText'
-import { bytes, currentLang, t, when, type TextKey } from './i18n'
+import { bytes, currentLang, daysTill, goesOn, t, timeLeft, when, type TextKey } from './i18n'
 import { useKept } from './kept'
 import { marked } from './Search'
 import { isMine, isStarred, placeText, previewUrl, shownAs, thumbOf, useStarred, type Item, type Way } from './store'
 
 // ---- the columns: which are shown, how wide, kept in this browser
-export type Col = 'name' | 'size' | 'type' | 'changed' | 'made' | 'from' | 'where'
+export type Col = 'name' | 'size' | 'type' | 'changed' | 'made' | 'from' | 'where' | 'goes'
 const NAME_MIN = 160
 const COLS: { id: Col; label: TextKey; width: number; min: number; value: (n: Item) => string | number }[] = [
   { id: 'name', label: 'name', width: 0, min: NAME_MIN, value: (n) => n.name.toLocaleLowerCase() },
@@ -35,14 +35,19 @@ const COLS: { id: Col; label: TextKey; width: number; min: number; value: (n: It
   { id: 'from', label: 'from', width: 120, min: 70, value: (n) => (n.from ?? '').toLocaleLowerCase() },
   // (only of what's found by a search: the folder it's in)
   { id: 'where', label: 'where', width: 200, min: 90, value: (n) => placeText(n).toLocaleLowerCase() },
+  // (only in the trash: how long it's kept still)
+  { id: 'goes', label: 'timeLeft', width: 90, min: 60, value: (n) => n.goes ?? Infinity },
 ]
-type Columns = { shown: Col[]; widths: Partial<Record<Col, number>> }
-const KEY = 'dbcat:columns', DEFAULT: Columns = { shown: ['name', 'size', 'type', 'changed'], widths: {} }
+/** A column's heading: in the trash, `changed` is when it was put there */
+const labelOf = (c: { id: Col; label: TextKey }, trash: boolean) => t(trash && c.id === 'changed' ? 'trashedAt' : c.label)
+/** (`goes`: kept since there's been that column; from before, it's shown to begin with) */
+type Columns = { shown: Col[]; widths: Partial<Record<Col, number>>; goes?: true }
+const KEY = 'dbcat:columns', DEFAULT: Columns = { shown: ['name', 'size', 'type', 'changed', 'goes'], widths: {}, goes: true }
 function useColumns() {
   const [cols, set] = useState<Columns>(() => {
     try {
-      const kept = { ...DEFAULT, ...JSON.parse(localStorage.getItem(KEY) ?? '{}') } as Columns
-      return { ...kept, shown: COLS.map((c) => c.id).filter((c) => c === 'name' || kept.shown.includes(c)) }
+      const own = JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<Columns>, kept: Columns = { ...DEFAULT, ...own }
+      return { ...kept, shown: COLS.map((c) => c.id).filter((c) => c === 'name' || kept.shown.includes(c) || (c === 'goes' && !own.goes)) }
     } catch { return DEFAULT }
   })
   useEffect(() => { try { localStorage.setItem(KEY, JSON.stringify(cols)) } catch { /* not kept */ } }, [cols])
@@ -103,6 +108,8 @@ type Props = {
   empty: ReactNode; error: ReactNode
   /** what's searched for (else null): marked in the names, and each shown with where it is */
   finding?: string | null
+  /** the trash: when each was put there, and how long it's kept still */
+  trash?: boolean
 }
 
 // ---- a long list: only the rows near sight have anything in them (corecat's long-list), and a row is drawn again only as it changes:
@@ -122,7 +129,7 @@ type Column = (typeof COLS)[number]
 type Look = {
   compact: boolean; movable: boolean; resizing: boolean; /** (a phone: the boxes to pick by are out) */ any: boolean
   shown: Column[]; template: CSSProperties | undefined; cellStyle: (c: Column) => CSSProperties | undefined
-  finding: string | null
+  finding: string | null; trash: boolean
   lit: ReturnType<typeof createLit>
   does: RefObject<{ toggle: (id: string) => void; grab: (e: PointerEvent, id: string) => void; doubled: (n: Item) => void; menu: (id: string) => MenuItem[] }>
 }
@@ -183,6 +190,13 @@ function RowMenu({ n }: { n: Item }) {
     </span>
   )
 }
+/** How long it's kept still; the last three days in a warning's colour */
+function Left({ at, line = false }: { at: number; line?: boolean }) {
+  const soon = daysTill(at) <= 3
+  return <span data-left={soon ? 'soon' : 'later'} title={goesOn(at)} className={cn('tabular-nums', soon && 'font-medium text-[color:light-dark(#8f5208,#e8b65a)]')}>{timeLeft(at, line)}</span>
+}
+/** A line of facts, those there are, between dots */
+const line = (...facts: ReactNode[]) => facts.filter(Boolean).map((f, k) => <Fragment key={k}>{k > 0 && ' · '}{f}</Fragment>)
 function Cell({ c, n, on }: { c: Column; n: Item; on: boolean }): ReactNode {
   const dash = <span className="text-muted-foreground/60">-</span>
   switch (c.id) {
@@ -200,6 +214,7 @@ function Cell({ c, n, on }: { c: Column; n: Item; on: boolean }): ReactNode {
     case 'made': return <span className="text-muted-foreground truncate text-xs tabular-nums">{when(n.made)}</span>
     case 'from': return <span className="text-muted-foreground truncate text-xs">{n.from ?? dash}</span>
     case 'where': return <span className="text-muted-foreground min-w-0 truncate text-xs" title={placeText(n)}>{placeText(n)}</span>
+    case 'goes': return <span className="text-muted-foreground truncate text-xs">{n.goes ? <Left at={n.goes} /> : dash}</span>
   }
 }
 /** What a row and a card have the same */
@@ -211,7 +226,7 @@ function useRow(n: Item) {
   } }
 }
 const Row = memo(function Row({ n }: { n: Item }) {
-  const { look: { compact, any, resizing, template, shown, cellStyle, finding }, on, own } = useRow(n)
+  const { look: { compact, any, resizing, template, shown, cellStyle, finding, trash }, on, own } = useRow(n)
   return (
     <div {...own} data-easing={!resizing || undefined} style={template}
       className={cn('group/row data-[drop-into]:bg-primary/15 data-[drop-into]:ring-primary/50 mx-1.5 cursor-default rounded-md py-1.5 pl-2.5 text-sm transition-[background-color,box-shadow,opacity] duration-200 select-none data-[drop-into]:ring-2',
@@ -222,7 +237,7 @@ const Row = memo(function Row({ n }: { n: Item }) {
           <IconOf n={n} className="size-5 shrink-0" />
           <span className="grid min-w-0 flex-1 gap-0.5">
             <span className="flex min-w-0 items-center gap-1.5"><FadeText className="font-medium"><NameOf n={n} /></FadeText><Marks n={n} /></span>
-            <span className="text-muted-foreground truncate text-xs">{[sizeOf(n) ?? '', finding ? placeText(n) : when(n.trashed ?? n.changed), n.from ? t('sharedBy', { name: n.from }) : ''].filter(Boolean).join(' · ')}</span>
+            <span className="text-muted-foreground truncate text-xs">{line(sizeOf(n), finding ? placeText(n) : trash && n.goes ? <Left at={n.goes} line /> : when(n.trashed ?? n.changed), n.from && t('sharedBy', { name: n.from }))}</span>
           </span>
           <RowMenu n={n} />
         </>
@@ -231,7 +246,7 @@ const Row = memo(function Row({ n }: { n: Item }) {
   )
 })
 const Card = memo(function Card({ n }: { n: Item }) {
-  const { look: { compact, finding }, on, own } = useRow(n)
+  const { look: { compact, finding, trash }, on, own } = useRow(n)
   return (
     <div {...own} className={cn('group/row data-[drop-into]:bg-primary/15 data-[drop-into]:ring-primary/50 flex cursor-default flex-col gap-1 rounded-lg p-2 transition-[background-color,box-shadow] duration-200 select-none data-[drop-into]:ring-2', on ? 'bg-selected' : 'hover:bg-accent/60')}>
       {/* (its picture: a preview where there's one, on a card of its own; else its kind's, drawn in lines, on nothing) */}
@@ -242,13 +257,13 @@ const Card = memo(function Card({ n }: { n: Item }) {
       </span>
       <span className="flex min-w-0 flex-col items-center px-0.5">
         <span className={cn('w-full truncate text-center text-xs font-medium', n.hidden && 'text-muted-foreground italic')} title={n.name}><NameOf n={n} /></span>
-        <span className="text-muted-foreground w-full truncate text-center text-[11px] tabular-nums" title={finding ? placeText(n) : undefined}>{finding ? placeText(n) : n.kind === 'file' ? sizeOf(n) : [sizeOf(n) ?? '', n.from ? t('sharedBy', { name: n.from }) : ''].filter(Boolean).join(' · ') || t('folder')}</span>
+        <span className="text-muted-foreground w-full truncate text-center text-[11px] tabular-nums" title={finding ? placeText(n) : undefined}>{finding ? placeText(n) : trash && n.goes ? line(sizeOf(n), <Left at={n.goes} line />) : n.kind === 'file' ? sizeOf(n) : [sizeOf(n) ?? '', n.from ? t('sharedBy', { name: n.from }) : ''].filter(Boolean).join(' · ') || t('folder')}</span>
       </span>
     </div>
   )
 })
 
-export function FileList({ nodes, place, way, grid, compact, picked, onPick, sort, onSort, onOpen, onDownload, selecting = false, menu, placeMenu, onDrop, movable, empty, error, finding = null }: Props) {
+export function FileList({ nodes, place, way, grid, compact, picked, onPick, sort, onSort, onOpen, onDownload, selecting = false, menu, placeMenu, onDrop, movable, empty, error, finding = null, trash = false }: Props) {
   const anchor = useRef<string | null>(null), last = useRef<string | null>(null), reveal = useRef<string | null>(null)
   // (the list of the place shown: while one place slides out and another in, there are two, and only the coming one's is meant)
   const list = { get current() { return document.querySelector<HTMLDivElement>('#list [data-place=here] [role=listbox]') } }
@@ -260,18 +275,23 @@ export function FileList({ nodes, place, way, grid, compact, picked, onPick, sor
   useLayoutEffect(() => { if (!boxing.current) lit.set(picked) }, [picked])
   useEffect(() => { if (turns % 2 !== (sort.down ? 1 : 0)) setTurns((n) => n + 1) }, [sort.down])
   const [fading, setFading] = useState<ReadonlyMap<Col, 'in' | 'out'>>(new Map())
-  const ids = useMemo(() => nodes.map((n) => n.id), [nodes]), searched = finding !== null, shows = (id: Col) => (id === 'where' ? searched : cols.shown.includes(id)), shown = COLS.filter((c) => shows(c.id) || fading.get(c.id) === 'out')
+  const ids = useMemo(() => nodes.map((n) => n.id), [nodes]), searched = finding !== null, timed = trash && nodes.some((n) => n.goes), shows = (id: Col) => (id === 'where' ? searched : cols.shown.includes(id) && (id !== 'goes' || timed)), shown = COLS.filter((c) => shows(c.id) || fading.get(c.id) === 'out')
   // (where each is: its column comes in as something's searched for, and goes after, as one chosen does)
-  const wasSearched = useRef(searched)
-  useLayoutEffect(() => {
-    if (wasSearched.current === searched) return
-    wasSearched.current = searched
-    const less = () => setFading((m) => { const n = new Map(m); n.delete('where'); return n })
-    setFading((m) => new Map(m).set('where', searched ? 'in' : 'out'))
-    if (searched) requestAnimationFrame(() => requestAnimationFrame(less)); else { const k = setTimeout(less, 320); return () => { clearTimeout(k); less() } }
-  }, [searched])
+  function useComing(id: Col, here: boolean) {
+    const was = useRef(here)
+    useLayoutEffect(() => {
+      if (was.current === here) return
+      was.current = here
+      if (id !== 'where' && !cols.shown.includes(id)) return
+      const less = () => setFading((m) => { const n = new Map(m); n.delete(id); return n })
+      setFading((m) => new Map(m).set(id, here ? 'in' : 'out'))
+      if (here) requestAnimationFrame(() => requestAnimationFrame(less)); else { const k = setTimeout(less, 320); return () => { clearTimeout(k); less() } }
+    }, [here])
+  }
+  useComing('where', searched)
+  useComing('goes', timed) // (in the trash, how long each is kept: the same)
   const [fit, setFit] = useKept<'fit' | 'set'>('columns-fit', 'set'), [room, setRoom] = useState(0)
-  const fitted = useMemo(() => (fit === 'fit' && !compact && room ? fittedWidths(nodes, shown.map((c) => c.id), room - 12 * (shown.length - 1)) : null), [fit, compact, nodes, cols.shown.join(), searched, room])
+  const fitted = useMemo(() => (fit === 'fit' && !compact && room ? fittedWidths(nodes, shown.map((c) => c.id), room - 12 * (shown.length - 1), trash) : null), [fit, compact, nodes, cols.shown.join(), searched, timed, trash, room])
   const [nameHeld, setNameHeld] = useState<number | null>(null), [, setEasing] = useState(false), [resizing, setResizing] = useState(false)
   const head$ = useRef<HTMLDivElement>(null), [menuFor, setMenuFor] = useState<Set<string> | null>(null), [onPlace, setOnPlace] = useState(false)
   const lastCol = shown.at(-1)?.id, gone = (c: (typeof COLS)[number]) => fading.has(c.id)
@@ -469,9 +489,9 @@ export function FileList({ nodes, place, way, grid, compact, picked, onPick, sor
       <div key={c.id} data-col={c.id} style={cellStyle(c)} className="relative flex min-w-0 items-center gap-2.5">
         {c.id === 'name' && <Checkbox id="pick-all" aria-label={t('selectAll')} title={`${t('selectAll')} (Ctrl+A)`} disabled={!nodes.length}
           checked={allPicked ? true : picked.size ? 'indeterminate' : false} onCheckedChange={() => onPick(allPicked ? new Set() : new Set(ids))} className="bg-card" />}
-        <button type="button" data-sort={c.id} title={t(c.label)} aria-label={t(c.label)} onClick={() => onSort({ by: c.id, down: on ? !sort.down : c.id === 'changed' || c.id === 'made' || c.id === 'size' })}
+        <button type="button" data-sort={c.id} title={labelOf(c, trash)} aria-label={labelOf(c, trash)} onClick={() => onSort({ by: c.id, down: on ? !sort.down : c.id === 'changed' || c.id === 'made' || c.id === 'size' })}
           className={cn('hover:text-foreground flex min-w-0 items-center gap-1 text-left transition-colors', on && 'text-foreground')}>
-          <span className="truncate">{t(c.label)}</span>
+          <span className="truncate">{labelOf(c, trash)}</span>
           <AnimatePresence initial={false}>
             {on && (
               <motion.span key="arrow" data-arrow={sort.down ? 'down' : 'up'} initial={{ opacity: 0, scale: 0.6, width: 0 }} animate={{ opacity: 1, scale: 1, rotate: turns * 180, width: 12 }} exit={{ opacity: 0, scale: 0.6, width: 0 }} transition={transitions.base} className="grid shrink-0 place-items-center overflow-visible">
@@ -490,10 +510,10 @@ export function FileList({ nodes, place, way, grid, compact, picked, onPick, sor
   const does = useRef<Look['does']['current']>(null!)
   does.current = { toggle, grab, doubled: (n) => { if (!compact) (n.kind === 'folder' ? onOpen : onDownload)(n) }, menu: (id) => menu(new Set([id])).flat() }
   // (the same one while nothing in it changes: the rows are drawn again as it does)
-  const look = useMemo((): Look => ({ compact, movable, resizing, any: compact && any, finding, shown, template, cellStyle, lit, does }),
-    [compact, movable, resizing, compact && any, finding, JSON.stringify(template), shown.map((c) => `${c.id}${fading.get(c.id) ?? ''}`).join(), lastCol, currentLang(), new Date().toDateString()])
+  const look = useMemo((): Look => ({ compact, movable, resizing, any: compact && any, finding, trash, shown, template, cellStyle, lit, does }),
+    [compact, movable, resizing, compact && any, finding, trash, JSON.stringify(template), shown.map((c) => `${c.id}${fading.get(c.id) ?? ''}`).join(), lastCol, currentLang(), new Date().toDateString()])
 
-  const columnsMenu = COLS.filter((c) => c.id !== 'name' && c.id !== 'where').map((c) => ({ label: t(c.label), icon: cols.shown.includes(c.id) ? Check : () => <span className="size-4" />, run: () => toggleColumn(c.id) }))
+  const columnsMenu = COLS.filter((c) => c.id !== 'name' && c.id !== 'where' && (c.id !== 'goes' || timed)).map((c) => ({ label: labelOf(c, trash), icon: cols.shown.includes(c.id) ? Check : () => <span className="size-4" />, run: () => toggleColumn(c.id) }))
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <AnimatePresence initial={false}>
@@ -596,15 +616,15 @@ function MenuOn({ on, groups, children }: { on: boolean; groups: () => MenuItem[
 
 /** How wide each column is to be for what's shown in it now, and its heading, in `room` (as bibcat's): each as wide as its widest if
  *  they all fit (the name has what's left); else none wider than its share of what's left by those narrower */
-function fittedWidths(nodes: Item[], ids: Col[], room: number): Partial<Record<Col, number>> {
+function fittedWidths(nodes: Item[], ids: Col[], room: number, trash: boolean): Partial<Record<Col, number>> {
   const some = nodes.slice(0, 600), wants: { id: Col; min: number; most: number }[] = []
   for (const id of ids) {
     const c = COLS.find((x) => x.id === id)!
-    let most = textWidth(t(c.label), '500 12px') + 16
+    let most = textWidth(labelOf(c, trash), '500 12px') + 16
     for (const n of some) {
       const w = id === 'name' ? textWidth(n.name, '14px') + 26 + (n.locked ? 20 : 0) + (isStarred(n) ? 20 : 0) + (n.linked ? 20 : 0)
         : id === 'size' ? textWidth(sizeOf(n) ?? '-', '12px') : id === 'type' ? textWidth(typeOf(n), '12px')
-        : id === 'changed' ? textWidth(when(n.trashed ?? n.changed), '12px') : id === 'made' ? textWidth(when(n.made), '12px') : id === 'where' ? textWidth(placeText(n), '12px') : textWidth(n.from ?? '-', '12px')
+        : id === 'changed' ? textWidth(when(n.trashed ?? n.changed), '12px') : id === 'made' ? textWidth(when(n.made), '12px') : id === 'where' ? textWidth(placeText(n), '12px') : id === 'goes' ? textWidth(n.goes ? timeLeft(n.goes) : '-', '500 12px') : textWidth(n.from ?? '-', '12px')
       if (w > most) most = w
     }
     wants.push({ id, min: c.min, most: Math.ceil(most + (id === 'name' ? 22 : 4)) })

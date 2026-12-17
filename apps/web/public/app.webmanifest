@@ -1,7 +1,7 @@
 {
   "name": "dbcat",
   "short_name": "dbcat",
-  "description": "Your files on your own server, and every app's, in one place",
+  "description": "Your files, on your own server. Keep files of any size, find them fast, and share them with a link.",
   "start_url": "./",
   "display": "standalone",
   "background_color": "#ffffff",

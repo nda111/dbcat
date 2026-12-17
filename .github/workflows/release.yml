@@ -1,0 +1,66 @@
+name: Release
+
+# dbcat's release file: the server plugin's wheel (dbcat-server, with dbcat's build in it, for a server's own site). Run by hand: built
+# and tested only (publish left off). A vX.Y.Z tag pushed: on the tag's GitHub release, its notes the version's section of
+# CHANGELOG.md. hubcat bundles the plugin: after a release, its dbcat-server pin is moved on. corecat comes from its release files (the
+# URLs in apps/web/package.json and pyproject.toml).
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Publish (the file on the tag release)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      PUBLISH: ${{ startsWith(github.ref, 'refs/tags/v') || inputs.publish == true }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install
+        run: |
+          npm ci
+          uv sync --frozen
+      - name: Version (the repository's package.json)
+        id: version
+        run: echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
+      - name: The tag is the version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: test "v${{ steps.version.outputs.version }}" = "$GITHUB_REF_NAME"
+      - run: npm run typecheck
+      - name: dbcat, built (for the plugin's wheel)
+        run: npm run build -w @dbcat/web
+      - name: The plugin, in a CSW Studio server
+        run: uv run --frozen python tests/test_plugin.py
+      - name: The plugin's wheel
+        run: uv build --wheel apps/plugin -o dist
+      - name: The release's notes (CHANGELOG.md's section for this version)
+        run: |
+          v='${{ steps.version.outputs.version }}'
+          awk -v v="$v" '$0 ~ "^## "v"( |$)" {on=1; next} /^## / && on {exit} on' CHANGELOG.md > notes.md
+          test -s notes.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dbcat-${{ steps.version.outputs.version }}
+          path: |
+            dist/*.whl
+            notes.md
+      - name: On the tag's release
+        if: env.PUBLISH == 'true' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "${GITHUB_REF_NAME}" dist/*.whl --clobber \
+            || gh release create "${GITHUB_REF_NAME}" dist/*.whl --title "dbcat ${GITHUB_REF_NAME}" --notes-file notes.md

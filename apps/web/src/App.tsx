@@ -32,17 +32,17 @@ import { useKept } from './kept'
 import { useLast } from './last'
 import { Mailbox, MailProvider } from './mail'
 import { Path } from './Path'
-import { openable, QuickLook } from './QuickLook'
+import { QuickLook } from './QuickLook'
 import { ButtonMenu } from '@corecat/ui/components/button-menu'
 import { VaultDialog } from '@corecat/ui/components/vault-dialog'
 import { SearchBox } from './Search'
 import { Sidebar } from './Sidebar'
-import { askUsed, canWrite, clearUploads, flat, found, hasKey, isMine, mayEdit, search, showIn, lock, moveAsked, nameOf, vaultKey, copy, files, folderOf, into, isStarred, makeFolder, moveInto, now, openFile, pick, redo, refresh, rename as renameNode, restore, sealFor, star, step, toTrash, undo, up, upload, useSteps, useStore, viewKey, why, type Item } from './store'
+import { askUsed, canWrite, clearUploads, flat, found, hasKey, isMine, mayEdit, search, showIn, lock, moveAsked, nameOf, vaultKey, copy, files, folderOf, into, isStarred, makeFolder, moveInto, now, openable, openFile, pick, redo, refresh, rename as renameNode, restore, sealFor, star, step, toTrash, undo, up, upload, useSteps, useStore, viewKey, why, type Item } from './store'
 import { useSwipe } from './swipe'
 
 export function App() {
   useLang() // (all of it drawn anew in another language)
-  const conn = useConn(), compact = useCompact(), [drawer, setDrawer] = useState(false), [swipes, setSwipes] = useState(false)
+  const conn = useConn(), { absent } = useStore(), compact = useCompact(), [drawer, setDrawer] = useState(false), [swipes, setSwipes] = useState(false)
   useEffect(() => { void startHub() }, [])
   const connected = !!conn.hub.server && !!conn.hub.user
   useEffect(() => { if (connected) void refresh('side') }, [connected, conn.hub.user?.id])
@@ -60,10 +60,10 @@ export function App() {
       {!compact && <aside className="w-60 shrink-0 border-r"><Sidebar connected={connected} /></aside>}
       {compact && <Drawer open={drawer} onOpen={swipes ? undefined : () => setDrawer(true)} onClose={() => setDrawer(false)} label={t('menu')}>{() => <Sidebar connected={connected} onPicked={() => setDrawer(false)} />}</Drawer>}
       <main className="flex min-w-0 flex-1 flex-col">
-        {connected ? <Browser compact={compact} drawer={drawer} onDrawer={setDrawer} onSwipes={setSwipes} /> : (
+        {connected && !absent ? <Browser compact={compact} drawer={drawer} onDrawer={setDrawer} onSwipes={setSwipes} /> : (
           <>
             {compact && <header className="flex h-12 shrink-0 items-center border-b px-3"><Button variant="ghost" size="icon" aria-label={t('menu')} onClick={() => setDrawer(true)}><Menu /></Button></header>}
-            <Welcome hub={conn.hub.hub} />
+            {connected && absent ? <Absent key={absent} why={absent} /> : <Welcome hub={conn.hub.hub} />}
           </>
         )}
       </main>
@@ -84,6 +84,19 @@ function Welcome({ hub }: { hub: boolean }) {
       <h1 className="text-xl font-semibold">{t('connectTitle')}</h1>
       <p className="text-muted-foreground break-keep">{hub ? t('connectText') : t('noHub')}</p>
       {hub && <Button className="justify-self-center" onClick={connect} id="connect">{t('connect')}</Button>}
+    </motion.div>
+  )
+}
+
+/** Connected to a server that has no dbcat (one not updated yet), or where it's turned off: said, in place of all that needs it */
+function Absent({ why }: { why: 'none' | 'off' }) {
+  const { loading } = useStore()
+  return (
+    <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={transitions.base} className="m-auto grid max-w-md gap-4 p-8 text-center" id="absent" data-why={why}>
+      <Logo className="text-primary mx-auto size-14" />
+      <h1 className="text-xl font-semibold text-balance break-keep">{t(why === 'off' ? 'offTitle' : 'absentTitle')}</h1>
+      <p className="text-muted-foreground text-balance break-keep">{t(why === 'off' ? 'offText' : 'absentText')}</p>
+      <Button className="justify-self-center" onClick={() => void refresh('side')} disabled={loading} id="try-again">{t('tryAgain')}</Button>
     </motion.div>
   )
 }
@@ -117,14 +130,16 @@ function Browser({ compact, drawer, onDrawer, onSwipes }: { compact: boolean; dr
   // (what each dialog shows while it fades out: the last it was opened with)
   const namingShown = useLast(naming), sharingShown = useLast(sharing)
   const [sortKept, setSortKept] = useKept<string>('order', 'name up'), [view, setView] = useKept<'list' | 'grid'>('view', 'list')
-  const sort: Sort = { by: sortKept.split(' ')[0] as Sort['by'], down: sortKept.endsWith('down') }
+  // (the trash's own, by the time left: elsewhere there's none, and the order chosen there stays)
+  const [soonKept, setSoonKept] = useKept<'' | 'up' | 'down'>('order-trash', ''), shownTrash = s.shownView.kind === 'trash'
+  const sort: Sort = shownTrash && soonKept ? { by: 'goes', down: soonKept === 'down' } : { by: sortKept.split(' ')[0] as Sort['by'], down: sortKept.endsWith('down') }
   const pickerRef = useRef<HTMLInputElement>(null), lockNext = useRef(false)
   /** Files picked to upload (`locked`: with the vault) */
   const pickFiles = (locked: boolean) => { lockNext.current = locked; pickerRef.current?.click() }
   const fail = (e: unknown) => toast.error(why(e))
   const run = (fn: () => Promise<unknown>, said?: string) => () => void fn().then(() => { if (said) toast(said); void refresh() }, fail)
   // (what's shown is of the place it was asked for: till the new one's come, the old one stays, and then they slide)
-  const nodes = useMemo(() => sorted(s.nodes, sort), [s.nodes, sortKept])
+  const nodes = useMemo(() => sorted(s.nodes, sort), [s.nodes, sortKept, sort.by, sort.down])
   const picked = nodes.filter((n) => s.picked.has(n.id)), pickedOne = picked.length === 1 ? picked[0]! : null
   // (a phone picking: held, or Select pressed; × or another place leaves it)
   const [selectMode, setSelectMode] = useState(false), selecting = compact && (selectMode || s.picked.size > 0)
@@ -180,7 +195,7 @@ function Browser({ compact, drawer, onDrawer, onSwipes }: { compact: boolean; dr
   /** What can be done with those picked (or the one a menu's opened on) */
   const menu = (ids: Set<string>): MenuItem[][] => {
     const ns = nodes.filter((n) => ids.has(n.id)), n = ns.length === 1 ? ns[0]! : null, some = ns.length > 0
-    if (inTrash) return [[item('restore', some ? () => void restore(ns) : undefined)], [item('selectAll', all)], [item('purge', some ? () => purge(ns) : undefined)]]
+    if (inTrash) return [[item('restore', some ? () => void restore(ns) : undefined)], [item('info', n ? () => lookAt(n, true) : undefined)], [item('selectAll', all)], [item('purge', some ? () => purge(ns) : undefined)]]
     // (found by a search, they may be from anywhere: what's done to them all, only if it may be to each)
     const mine = v.kind === 'space' || (finding && ns.every(isMine)), edit = writable || (finding && ns.every(mayEdit)), copied = !finding || ns.every((x) => isMine(x) || !!x.path?.length)
     const filesOnly = some && ns.every((x) => x.kind === 'file'), starredAll = some && ns.every(isStarred)
@@ -203,7 +218,7 @@ function Browser({ compact, drawer, onDrawer, onSwipes }: { compact: boolean; dr
   }
   /** What can be done with the place itself (a right click where there's nothing) */
   const placeMenu = (): MenuItem[][] => [
-    writable ? [item('newFolder', newFolder), item('upload', () => pickFiles(false)), item('uploadLocked', () => pickFiles(true))] : [],
+    writable ? [item('newFolder', newFolder), item('upload', () => pickFiles(false)), ...(v.kind === 'space' ? [item('uploadLocked', () => pickFiles(true))] : [])] : [],
     s.nodes.some((n) => n.hidden) && !hasKey() ? [item('showLocked', () => void vaultKey())] : [],
     [item('refresh', () => void refresh()), item('selectAll', nodes.length ? all : undefined)],
     [view === 'grid' ? item('asList', () => setView('list')) : item('asGrid', () => setView('grid'))],
@@ -220,7 +235,7 @@ function Browser({ compact, drawer, onDrawer, onSwipes }: { compact: boolean; dr
       if (isTyping(e.target)) return
       const go_ = (fn: () => void) => { e.preventDefault(); fn() }
       if (looking && (e.key === ' ' || e.key === 'Escape')) return go_(() => setLooking(false))
-      if (looking && pressed(e, 'info')) return go_(() => setLookInfo(!lookInfo))
+      if (looking && pressed(e, 'info')) return go_(() => (inTrash ? setLooking(false) : setLookInfo(!lookInfo)))
       if (pressed(e, 'undo')) return go_(() => void undo())
       if (pressed(e, 'redo')) return go_(() => void redo())
       if ((e.altKey && e.key === 'ArrowUp') || (e.key === 'Backspace' && !e.altKey && !e.ctrlKey)) return go_(() => void up())
@@ -232,10 +247,12 @@ function Browser({ compact, drawer, onDrawer, onSwipes }: { compact: boolean; dr
       if (inTrash) {
         if (pressed(e, 'restore') && picked.length) go_(() => void restore(picked))
         else if (pressed(e, 'purge') && picked.length) go_(() => purge(picked))
+        else if (pressed(e, 'info') && picked.length === 1) go_(() => lookAt(picked[0]!, true))
         return
       }
       if (writable && pressed(e, 'newFolder')) return go_(newFolder)
-      if (writable && pressed(e, 'uploadLocked')) return go_(() => pickFiles(true))
+      // (locked only by its owner: not in what's shared with one)
+      if (v.kind === 'space' && pressed(e, 'uploadLocked')) return go_(() => pickFiles(true))
       if (writable && pressed(e, 'upload')) return go_(() => pickFiles(false))
       if (!picked.length) return
       // (one picked: what its menu has; several: what's done to all of them at once)
@@ -309,7 +326,7 @@ function Browser({ compact, drawer, onDrawer, onSwipes }: { compact: boolean; dr
             <Button size="icon" variant="ghost" id="picked-close" aria-label={t('close')} onClick={stopSelecting}><X /></Button>
             <span className="min-w-0 flex-1 truncate text-sm font-medium" id="picked-count">{t('selectedN', { n: String(s.picked.size) })}</span>
             <Button size="icon" variant="ghost" id="picked-all" aria-label={t('selectAll')} title={t('selectAll')} onClick={all}><CheckCheck /></Button>
-            {pickedOne?.kind === 'file' && <Button size="icon" variant="ghost" id="picked-download" aria-label={t('download')} onClick={() => void openFile(pickedOne, true).catch(fail)}><Download /></Button>}
+            {pickedOne?.kind === 'file' && !inTrash && <Button size="icon" variant="ghost" id="picked-download" aria-label={t('download')} onClick={() => void openFile(pickedOne, true).catch(fail)}><Download /></Button>}
             {(v.kind === 'space' || (finding && picked.every(isMine))) && <Button size="icon" variant="ghost" id="picked-move" aria-label={t('moveTo')} disabled={!picked.length} onClick={() => void moveAsked(picked)}><FolderInput /></Button>}
             {(v.kind === 'space' || (finding && picked.every(isMine))) && <Button size="icon" variant="ghost" id="picked-trash" aria-label={t('remove')} disabled={!picked.length} onClick={() => { void toTrash(picked.map((x) => x.id)); stopSelecting() }}><Trash2 /></Button>}
             <ButtonMenu label={t('more')} items={menu(s.picked).flat()}>
@@ -368,7 +385,8 @@ function Browser({ compact, drawer, onDrawer, onSwipes }: { compact: boolean; dr
         <input ref={pickerRef} type="file" multiple hidden id="upload-input" onChange={(e) => { const l = [...(e.target.files ?? [])]; e.target.value = ''; if (l.length) void upload(l, undefined, lockNext.current); lockNext.current = false }} />
       </header>
       <FileList
-        nodes={nodes} place={s.shown} way={s.way} grid={view === 'grid'} compact={compact} picked={s.picked} onPick={pick} sort={sort} onSort={(to) => setSortKept(`${to.by} ${to.down ? 'down' : 'up'}`)}
+        nodes={nodes} place={s.shown} way={s.way} grid={view === 'grid'} compact={compact} picked={s.picked} onPick={pick} sort={sort} trash={shownTrash}
+        onSort={(to) => { const way = to.down ? 'down' : 'up'; if (to.by === 'goes') return setSoonKept(way); setSoonKept(''); setSortKept(`${to.by} ${way}`) }}
         onOpen={open} onDownload={(n) => void openFile(n, true).catch(fail)} selecting={selecting} menu={menu} placeMenu={placeMenu} movable={(writable && v.kind === 'space') || finding} finding={s.shownView.kind === 'find' ? s.shownView.text : null}
         onDrop={(ids, on) => (finding && !nodes.every((n) => isMine(n) || !ids.includes(n.id)) ? void toast.error(t('errNotAllowed')) : on.kind === 'trash' ? trash(ids) : void moveInto(ids, on.id))}
         empty={empty} error={s.error ? <p className="text-destructive p-4 text-sm" id="list-error">{s.error}</p> : null}
@@ -379,7 +397,7 @@ function Browser({ compact, drawer, onDrawer, onSwipes }: { compact: boolean; dr
       <div aria-hidden id="drop-here" data-on={dropping || undefined} className={cn('border-primary/60 bg-primary/5 pointer-events-none absolute inset-2 z-30 grid place-items-center rounded-xl border-2 border-dashed transition-opacity duration-200', dropping ? 'opacity-100' : 'opacity-0')}>
         <p className="bg-card rounded-full px-4 py-2 text-sm font-medium shadow">{t('dropHere', { where })}</p>
       </div>
-      <QuickLook node={lookNode} compact={compact} info={lookInfo} onInfo={setLookInfo} onClose={() => setLooking(false)} />
+      <QuickLook node={lookNode} compact={compact} info={lookInfo || inTrash} onInfo={setLookInfo} onClose={() => setLooking(false)} />
       <NameDialog open={!!naming} title={namingShown?.title ?? ''} start={namingShown?.start ?? ''} onClose={() => setNaming(null)} onSave={(n) => naming!.save(n)} />
       <VersionsDialog node={versions} onClose={() => setVersions(null)} />
       {/* (corecat's, as tabcat's and bibcat's: people found as their name's typed, their photos, roles; shared at once) */}

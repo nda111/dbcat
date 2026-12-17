@@ -28,4 +28,4 @@ def _web():
     return None
 
 
-app = App(name='dbcat', version=_version(), drive=True, corecat='>=1.6.0.dev0,<2', web=_web(), repo='nda111/dbcat')
+app = App(name='dbcat', version=_version(), drive=True, corecat='>=1.6,<2', web=_web(), repo='nda111/dbcat')

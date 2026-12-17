@@ -13,7 +13,7 @@ import { t } from './i18n'
 
 export const files = createFiles('dbcat')
 /** (what the server may say of a node besides: a favourite, with a link, shared with someone: corecat 1.6's later builds) */
-export type Item = Node & { starred?: boolean; linked?: boolean; shared?: boolean; /** its name as kept, locked (name: as shown) */ sealed?: string; /** its locked name not opened yet */ hidden?: boolean }
+export type Item = Node & { /** the browser shows it, opened at its address (the server's word; a locked one never has it) */ opens?: boolean; /** in the trash: when it's deleted for good (seconds), as the server's setting is now */ goes?: number; starred?: boolean; linked?: boolean; shared?: boolean; /** its name as kept, locked (name: as shown) */ sealed?: string; /** its locked name not opened yet */ hidden?: boolean }
 export type Space = { space: string; root: Node; bytes: number }
 export type Crumb = { id: string; name: string }
 /** (shared: `role`, what the account may do in what's shared, as the share it's in says) */
@@ -39,12 +39,14 @@ type State = {
   recent: boolean
   /** more was found than is shown */
   more: boolean
+  /** the server has no dbcat (none: one before hubcat 1.5), or its admin turned it off there */
+  absent: 'none' | 'off' | null
   /** where it's been: the mouse's Back and Forward buttons go between them */
   back: View[]; forth: View[]
 }
 let state: State = {
   spaces: [], usage: null, view: { kind: 'space', space: 'files', trail: [] }, nodes: [], loading: true, error: null, uploads: [], seq: 0,
-  shown: '', way: 'side', shownView: { kind: 'space', space: 'files', trail: [] }, picked: new Set(), trashed: 0, stars: null, recent: false, more: false, back: [], forth: [],
+  shown: '', way: 'side', shownView: { kind: 'space', space: 'files', trail: [] }, picked: new Set(), trashed: 0, stars: null, recent: false, more: false, absent: null, back: [], forth: [],
 }
 const listeners = new Set<() => void>()
 const set = (patch: Partial<State>) => { state = { ...state, ...patch }; for (const l of listeners) l() }
@@ -205,13 +207,16 @@ function tops<T extends Item>(ns: T[]): T[] {
 
 let asked = 0
 /** What's in the view, asked again (and the spaces, the use, the trash and the favourites, which any change may move) */
+/** Whether dbcat is on the server at all, by its answer for the spaces, which every dbcat has */
+const absence = (e: unknown): State['absent'] => (!(e instanceof FilesError) ? null : e.status === 404 ? 'none' : e.status === 503 && /turned off/.test(e.message) ? 'off' : null)
 export async function refresh(way: Way = 'same'): Promise<void> {
   const n = ++asked
   set({ loading: true })
+  const there = files.spaces()
   try {
-    const [spaces, usage, trash] = await Promise.all([files.spaces(), files.usage(), files.trash().catch(() => null), loadStars(), lookRecent()])
+    const [spaces, usage, trash] = await Promise.all([there, files.usage(), files.trash().catch(() => null), loadStars(), lookRecent()])
     if (n !== asked) return
-    set({ spaces, usage, ...(trash && { trashed: trash.length }) })
+    set({ spaces, usage, absent: null, ...(trash && { trashed: trash.length }) })
     const v = state.view
     const all = await named(v.kind === 'trash' ? trash ?? await files.trash()
       : v.kind === 'recent' ? await recentNow()
@@ -223,7 +228,11 @@ export async function refresh(way: Way = 'same'): Promise<void> {
     const key = viewKey(v), ids = new Set(nodes.map((x) => x.id))
     set({ nodes, loading: false, error: null, seq: state.seq + 1, shown: key, shownView: v, way: key === state.shown ? 'same' : way, picked: new Set([...state.picked].filter((id) => ids.has(id))) })
   } catch (e) {
+    const absent = await there.then(() => null, absence)
     if (n !== asked) return
+    if (absent) return set({ loading: false, error: null, absent })
+    // (being updated, it doesn't answer for a while: what's said of it stays, and this is told, if it was asked for by hand)
+    if (state.absent) { set({ loading: false }); if (way === 'side') toast.error(why(e)); return }
     if (e instanceof FilesError && e.status === 404 && !flat(state.view) && state.view.trail.length) return go({ ...state.view, trail: [] } as View, 'out')
     set({ loading: false, error: why(e), shown: viewKey(state.view), shownView: state.view, nodes: [], way })
   }
@@ -500,20 +509,49 @@ export async function upload(list: File[], to: string | null = folderOf(), locke
 }
 export const clearUploads = () => set({ uploads: state.uploads.filter((u) => u.stage === 'hash' || u.stage === 'send') })
 
+/** What the browser may show of a locked file, opened here: its type as it's given to the browser, from these only. A blob: address is
+ *  this page's own origin, and the type is whatever the one who put the file there said (an editor of a shared folder, an app): a page,
+ *  an SVG or an XML would be a page of dbcat's. All else: downloaded (the server does the same for what isn't locked: `opens`) */
+const SHOWN = new Set(['application/pdf', 'image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/avif', 'image/bmp', 'image/x-icon',
+  'audio/mpeg', 'audio/mp4', 'audio/aac', 'audio/wav', 'audio/flac', 'audio/ogg', 'audio/opus', 'audio/webm', 'video/mp4', 'video/webm', 'video/ogg', 'video/quicktime', 'video/x-matroska'])
+const AS: Record<string, string> = { 'image/jpg': 'image/jpeg', 'image/vnd.microsoft.icon': 'image/x-icon', 'audio/mp3': 'audio/mpeg', 'audio/x-m4a': 'audio/mp4', 'audio/x-wav': 'audio/wav', 'audio/x-flac': 'audio/flac', 'video/x-m4v': 'video/mp4' }
+const TEXTS = /^(text\/(plain|markdown|csv|tab-separated-values|css|javascript|x-[a-z0-9.+-]+|yaml|vtt)|application\/(json|yaml|x-yaml|toml|javascript|x-sh|x-tex|x-bibtex))$/
+export function safeType(n: { type?: string | null }): string | null {
+  const said = (n.type ?? '').split(';')[0]!.trim().toLowerCase(), type = AS[said] ?? said
+  return SHOWN.has(type) ? type : TEXTS.test(type) && !/html|xml|svg/.test(type) ? 'text/plain;charset=utf-8' : null
+}
+/** What opens in a tab of its own; the rest only downloads */
+export const openable = (n: Item) => n.kind === 'file' && (n.locked ? safeType(n) !== null : !!n.opens)
+
 /** A file opened (shown by the browser: a PDF, a picture, a text) or downloaded, straight from the server by a signed address. A tab
  *  is opened at once, with the press, and sent there once the address comes: opened later, the browser takes it for a pop-up */
 export async function openFile(node: Item, download = false, version?: string) {
+  if (!openable(node)) download = true
   if (node.locked) return openLockedFile(node, download, version)
   const tab = download ? null : window.open('about:blank', '_blank')
   if (tab) tab.opener = null // (the file's page can't reach back to this one)
   try {
     const url = await files.url(node.id, { download, version })
+    // (only ever the server connected, whatever the answer says)
+    if (!hub.state.server || !/^https?:/.test(url) || new URL(url).origin !== new URL(hub.state.server).origin) throw new FilesError(0, 'not the server connected')
     if (tab) tab.location.href = url
-    else location.assign(url)
+    else save(url)
   } catch (e) {
     tab?.close()
     throw e
   }
+}
+
+/** A download from the server's address, this page left as it is: in a frame that isn't seen, not by going there (which the browser, and
+ *  corecat's loading between pages, take for leaving the page). What's saved never loads in the frame; what does load is the server
+ *  refusing it, or not reached: told. (A server at an http: address, which the page's CSP lets into no frame: a tab of its own, which
+ *  the browser closes as the download starts) */
+function save(url: string) {
+  if (!url.startsWith('https:') && !__TEST__) return Object.assign(document.createElement('a'), { href: url, target: '_blank', rel: 'noopener noreferrer' }).click()
+  const frame = Object.assign(document.createElement('iframe'), { src: url, hidden: true, referrerPolicy: 'no-referrer' })
+  frame.onload = () => { frame.remove(); toast.error(t('downloadFailed')) }
+  document.body.append(frame)
+  setTimeout(() => frame.remove(), 10 * 60_000) // (long enough for a slow server to begin; once begun, it doesn't need the frame)
 }
 
 /** A locked file: the vault's key (asked), its bytes read straight from the server and opened here, block by block; then shown in a
@@ -524,19 +562,20 @@ async function openLockedFile(node: Item, download: boolean, version?: string) {
   const busy = toast.loading(t('opening', { name: node.name }))
   try {
     const plain = await files.openLocked(node.id, k, undefined, { version })
-    const url = URL.createObjectURL(new Blob([plain], { type: node.type || 'application/octet-stream' }))
+    const url = URL.createObjectURL(new Blob([plain], { type: (!download && safeType(node)) || 'application/octet-stream' }))
     if (download) { const a = Object.assign(document.createElement('a'), { href: url, download: node.hidden ? 'file' : node.name }); a.click() }
     else window.open(url, '_blank', 'noopener')
     setTimeout(() => URL.revokeObjectURL(url), 60_000)
   } finally { toast.dismiss(busy) }
 }
 
-/** A locked file opened here, for the quick look: a blob: address, kept while the page is open (the same version) */
+/** A locked file opened here, for the quick look: a blob: address, kept while the page is open (the same version). Its type only one
+ *  that's safe at this page's origin, or an SVG's, which is only ever put in an <img> (nothing in it runs there) */
 const lockedShown = new Map<string, Promise<string>>()
 export function openLockedUrl(n: Item): Promise<string> {
   const k = `${n.id} ${n.object ?? n.changed}`
   if (!lockedShown.has(k)) {
-    const made = (async () => { const key = await vaultKey(); if (!key) throw new FilesError(0, 'vault'); return URL.createObjectURL(new Blob([await files.openLocked(n.id, key)], { type: n.type || 'application/octet-stream' })) })()
+    const made = (async () => { const key = await vaultKey(); if (!key) throw new FilesError(0, 'vault'); return URL.createObjectURL(new Blob([await files.openLocked(n.id, key)], { type: safeType(n) ?? (shownAs(n) === 'image' && /svg/i.test(`${n.type} ${n.name.split('.').pop()}`) ? 'image/svg+xml' : 'application/octet-stream') })) })()
     lockedShown.set(k, made); made.catch(() => lockedShown.delete(k))
   }
   return lockedShown.get(k)!

@@ -11,7 +11,7 @@ dynamic = ["version"]
 description = "dbcat's plugin for the CSW Studio server: the files app, over the server's storage, and dbcat's pages for a server's own site"
 license = "AGPL-3.0-only"
 requires-python = ">=3.11"
-dependencies = ["corecat-server>=1.6.0.dev0,<2"]  # (in step with plugin.py's App(corecat=...))
+dependencies = ["corecat-server>=1.6,<2"]  # (in step with plugin.py's App(corecat=...))
 
 [project.urls]
 Homepage = "https://dbcat.ghyeok.com"
