@@ -23,6 +23,7 @@ import { go, goTo, openFile, star, useStore, why, type Item, type View } from '.
 import { toast } from 'sonner'
 import { AboutDialog } from './About'
 import { MailButton } from './mail'
+import { NEWS, RELEASES } from './news'
 import { install, useInstallable } from './install'
 
 /** How full, as a colour: blue when there's plenty of room, then green, yellow, orange, red as it fills (each blended into the next) */
@@ -93,7 +94,7 @@ export function Sidebar({ connected, onPicked }: { connected: boolean; /** one c
           </div>
         )}
         {/* (the foot, as every app's: Install the app, Mailbox, Account, Language, About; corecat's words) */}
-        <SideFoot lang={currentLang()}
+        <SideFoot lang={currentLang()} news={NEWS} releases={RELEASES}
           install={installable ? () => void install().then((done) => { if (done) toast.success(t('installed')) }) : null}
           mail={<MailButton className={SIDE_ROW} />}
           account={conn.hub.hub ? <AccountButton conn={conn} lang={currentLang()} photo={photo} onOpen={() => setAccount(true)} className={SIDE_ROW} labelClassName={SIDE_LABEL} /> : null}

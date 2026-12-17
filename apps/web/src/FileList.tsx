@@ -131,7 +131,7 @@ type Look = {
   shown: Column[]; template: CSSProperties | undefined; cellStyle: (c: Column) => CSSProperties | undefined
   finding: string | null; trash: boolean
   lit: ReturnType<typeof createLit>
-  does: RefObject<{ toggle: (id: string) => void; grab: (e: PointerEvent, id: string) => void; doubled: (n: Item) => void; menu: (id: string) => MenuItem[] }>
+  does: RefObject<{ toggle: (id: string) => void; grab: (e: PointerEvent, id: string) => void; doubled: (n: Item) => void; menu: (id: string) => MenuItem[][] }>
 }
 const RowLook = createContext<Look | null>(null)
 const dropOn = (n: Item, movable: boolean) => (n.kind === 'folder' && movable && isMine(n) ? `folder ${n.id}` : undefined)
@@ -180,7 +180,7 @@ function Marks({ n }: { n: Item }) {
 }
 /** On a phone, its menu, a press away: what a right click gives elsewhere; gone while picking. What's in it is made as it's pressed */
 function RowMenu({ n }: { n: Item }) {
-  const { any, does } = useContext(RowLook)!, [items, setItems] = useState<MenuItem[]>([])
+  const { any, does } = useContext(RowLook)!, [items, setItems] = useState<MenuItem[][]>([])
   const make = () => setItems(does.current.menu(n.id))
   return (
     <span onPointerDownCapture={make} onKeyDownCapture={make} onPointerDown={(e) => e.stopPropagation()} className={cn('-my-1 -mr-1.5 shrink-0 transition-opacity duration-200', any && 'pointer-events-none opacity-0')}>
@@ -508,7 +508,7 @@ export function FileList({ nodes, place, way, grid, compact, picked, onPick, sor
   }
   // (double-clicked: a folder gone into, a file downloaded; a finger's taps are touch()'s)
   const does = useRef<Look['does']['current']>(null!)
-  does.current = { toggle, grab, doubled: (n) => { if (!compact) (n.kind === 'folder' ? onOpen : onDownload)(n) }, menu: (id) => menu(new Set([id])).flat() }
+  does.current = { toggle, grab, doubled: (n) => { if (!compact) (n.kind === 'folder' ? onOpen : onDownload)(n) }, menu: (id) => menu(new Set([id])) }
   // (the same one while nothing in it changes: the rows are drawn again as it does)
   const look = useMemo((): Look => ({ compact, movable, resizing, any: compact && any, finding, trash, shown, template, cellStyle, lit, does }),
     [compact, movable, resizing, compact && any, finding, trash, JSON.stringify(template), shown.map((c) => `${c.id}${fading.get(c.id) ?? ''}`).join(), lastCol, currentLang(), new Date().toDateString()])

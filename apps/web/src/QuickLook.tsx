@@ -61,7 +61,7 @@ function placeFor(id: string, compact: boolean, sized: (room: Size) => Size): Bo
   return { x: Math.min(x, innerWidth - MARGIN - width), y, width, height }
 }
 
-export function QuickLook({ node, compact, info, onInfo, onClose }: { node: Item | null; compact: boolean; /** what it is, rather than what's in it */ info: boolean; onInfo: (on: boolean) => void; onClose: () => void }) {
+export function QuickLook({ node, compact, info, onInfo, onClose, onVersions }: { node: Item | null; compact: boolean; /** what it is, rather than what's in it */ info: boolean; onInfo: (on: boolean) => void; onClose: () => void; /** its earlier versions' window (Info's "Show"; none: not shown) */ onVersions?: (n: Item) => void }) {
   // (its place is found anew each time it opens: closed, the old one is forgotten, and it opens at the new file's, not sliding from there)
   const [box, setBox] = useState<Box | null>(null)
   // (a picture, a video, a PDF: the panel takes its shape. Till that's known (a moment), it isn't opened yet, or stays the size it was
@@ -113,7 +113,7 @@ export function QuickLook({ node, compact, info, onInfo, onClose }: { node: Item
           <div className="relative min-h-0 flex-1" id="quick-look-content">
             <AnimatePresence initial={false}>
               <motion.div key={`${node.id} ${info ? 'info' : 'look'}`} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={transitions.base} className="absolute inset-0 flex flex-col">
-                {info ? <About n={node} /> : <Shown key={node.object} n={node} compact={compact} />}
+                {info ? <About n={node} onVersions={onVersions} /> : <Shown key={node.object} n={node} compact={compact} />}
               </motion.div>
             </AnimatePresence>
           </div>
@@ -260,7 +260,7 @@ function Zip({ url, n, ready }: { url: string; n: Item } & Loads) {
 
 /** What a file or folder is: its kind, size, dates, where it is, whose it is, who else sees it, whether it's locked, its versions, where
  *  else its content is; then what it says of itself (a picture's size and how it was taken, a PDF's pages and author, a song's length) */
-function About({ n }: { n: Item }) {
+function About({ n, onVersions }: { n: Item; onVersions?: (n: Item) => void }) {
   const [where, setWhere] = useState(''), [seen, setSeen] = useState<{ people: string[]; links: number } | null>(null), [facts, setFacts] = useState<Fact[] | null>(null), [inside, setInside] = useState<{ count: number; size: number } | null>(null)
   const [also, setAlso] = useState<string[]>([]), [used, setUsed] = useState<{ uses: Use[]; total: number } | null>(null)
   useEffect(() => {
@@ -286,7 +286,8 @@ function About({ n }: { n: Item }) {
     [t('from'), n.from ?? t('you')],
     ...(seen ? [[t('isShared'), seen.people.length ? seen.people.join(', ') : t('noOne')] as [string, string], [t('link'), seen.links ? String(seen.links) : t('none')] as [string, string]] : []),
     [t('locked'), n.locked || n.name_locked ? t('yes') : t('no')],
-    ...(n.kind === 'file' && n.versions ? [[t('versions'), String(n.versions)] as [string, string]] : []),
+    // (their window, from here: the menu hasn't it, V has)
+    ...(n.kind === 'file' && n.versions ? [[t('versions'), <span key="versions" className="flex items-baseline gap-2">{String(n.versions)}{onVersions && !n.trashed && <button type="button" id="quick-look-versions" className="text-primary hover:underline" onClick={() => onVersions(n)}>{t('showVersions')}</button>}</span>] as [string, React.ReactNode]] : []),
     ...(also.length ? [[t('alsoAt'), also.join(', ')] as [string, string]] : []),
     ...(used && used.total ? [[t('usedIn'), <span key="used" className="flex flex-col gap-0.5" id="quick-look-used">{used.uses.slice(0, 12).map((u, k) => <span key={k}><span className="text-muted-foreground">{u.app}</span> {u.label || u.name}</span>)}{used.total > 12 && <span className="text-muted-foreground">{t('usedMore', { n: String(used.total - 12) })}</span>}</span>] as [string, React.ReactNode]] : []),
     ...(n.sha256 ? [['SHA-256', <span key="sha" className="font-mono text-xs break-all select-all">{n.sha256}</span>] as [string, React.ReactNode]] : []),

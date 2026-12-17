@@ -2,7 +2,7 @@
 // renames, D or Delete to the trash, Shift+N a new folder, Ctrl+A all of them)
 import type { MenuItem } from '@corecat/ui/components/action-menu'
 import { isKey, type Key } from '@corecat/ui/lib/keys'
-import { CheckCheck, Eye, Info, FileLock, KeyRound, Lock, LockOpen, Copy, Download, ExternalLink, FolderInput, FolderOpen, FolderPlus, FolderSearch, History, LayoutGrid, Link2, List, Pencil, RefreshCw, Redo2, RotateCcw, Search, Share2, Star, StarOff, Trash2, Undo2, Upload } from 'lucide-react'
+import { CheckCheck, Eye, Info, FileLock, KeyRound, Lock, LockOpen, Copy, Download, ExternalLink, FolderInput, FolderOpen, FolderPlus, FolderSearch, History, LayoutGrid, Link2, List, Pencil, RefreshCw, Redo2, RotateCcw, Search, Share2, Star, StarOff, Trash2, Undo2, Upload, Users } from 'lucide-react'
 import type { ComponentType } from 'react'
 import { t, type TextKey } from './i18n'
 
@@ -20,8 +20,10 @@ export const COMMANDS = {
   versions: { label: 'versions', icon: History, shortcut: 'V', key: { key: 'v' }, focuses: true },
   star: { label: 'star', icon: Star, shortcut: 'F', key: { key: 'f' } },
   unstar: { label: 'unstar', icon: StarOff, shortcut: 'F', key: { key: 'f' } },
-  share: { label: 'share', icon: Share2, shortcut: 'S', key: { key: 's' }, focuses: true },
-  link: { label: 'link', icon: Link2, shortcut: 'L', key: { key: 'l' }, focuses: true },
+  // (Share ▸: the two, in a submenu)
+  shareMenu: { label: 'share', icon: Share2 },
+  share: { label: 'shareWith', icon: Users, shortcut: 'S', key: { key: 's' }, focuses: true },
+  link: { label: 'shareLink', icon: Link2, shortcut: 'L', key: { key: 'l' }, focuses: true },
   remove: { label: 'remove', icon: Trash2, shortcut: 'D', key: { key: 'd' }, also: [{ key: 'delete' }], destructive: true },
   restore: { label: 'restore', icon: RotateCcw, shortcut: 'R', key: { key: 'r' } },
   purge: { label: 'purge', icon: Trash2, shortcut: 'D', key: { key: 'd' }, also: [{ key: 'delete' }], destructive: true },

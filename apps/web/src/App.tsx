@@ -195,33 +195,33 @@ function Browser({ compact, drawer, onDrawer, onSwipes }: { compact: boolean; dr
   /** What can be done with those picked (or the one a menu's opened on) */
   const menu = (ids: Set<string>): MenuItem[][] => {
     const ns = nodes.filter((n) => ids.has(n.id)), n = ns.length === 1 ? ns[0]! : null, some = ns.length > 0
-    if (inTrash) return [[item('restore', some ? () => void restore(ns) : undefined)], [item('info', n ? () => lookAt(n, true) : undefined)], [item('selectAll', all)], [item('purge', some ? () => purge(ns) : undefined)]]
+    // (the shared order, csw-studio's 07: open and look | change | share and arrange | the trash, alone; Select all is the empty space's)
+    if (inTrash) return [[item('info', n ? () => lookAt(n, true) : undefined)], [item('restore', some ? () => void restore(ns) : undefined)], [item('purge', some ? () => purge(ns) : undefined)]]
     // (found by a search, they may be from anywhere: what's done to them all, only if it may be to each)
     const mine = v.kind === 'space' || (finding && ns.every(isMine)), edit = writable || (finding && ns.every(mayEdit)), copied = !finding || ns.every((x) => isMine(x) || !!x.path?.length)
     const filesOnly = some && ns.every((x) => x.kind === 'file'), starredAll = some && ns.every(isStarred)
+    const sharing = mine && n ? [item('share', () => setSharing(n)), ...(!n.locked ? [item('link', () => setLinking(n))] : [])] : []
     return [
       n ? [...(n.kind === 'folder' ? [item('openFolder', () => void into(n)), item('open', () => lookAt(n))] : [item('open', () => lookAt(n))]), ...(finding ? [item('showIn', () => void showIn(n))] : []), ...(n.kind === 'file' ? [item('download', () => void openFile(n, true).catch(fail)), ...(openable(n) ? [item('openTab', () => void openFile(n).catch(fail))] : [])] : []), item('info', () => lookAt(n, true))] : [],
       !edit || !some ? [] : [
         ...(n ? [item('rename', () => rename(n))] : []),
-        ...(mine ? [item('moveTo', () => void moveAsked(ns))] : []),
         ...(filesOnly && copied ? [item('copy', () => void copy(ns, folderOf() ?? undefined))] : []),
-        ...(n?.kind === 'file' && n.versions ? [item('versions', () => setVersions(n))] : []),
+        ...(mine ? [ns.every((x) => (x.kind === 'file' ? x.locked : x.name_locked)) ? item('unlock', () => void lock(ns, false)) : item('lock', () => void lock(ns.filter((x) => !(x.kind === 'file' ? x.locked : x.name_locked)), true))] : []),
       ],
       [
+        // (Share ▸: with accounts, a link; one only, as a locked file has: that row)
+        ...(sharing.length > 1 ? [{ ...item('shareMenu'), items: sharing }] : sharing),
+        ...(mine && some ? [item('moveTo', () => void moveAsked(ns))] : []),
         ...(stars && some ? [starredAll ? item('unstar', () => void star(ns, false)) : item('star', () => void star(ns.filter((x) => !isStarred(x)), true))] : []),
-        ...(edit && mine && some ? [ns.every((x) => (x.kind === 'file' ? x.locked : x.name_locked)) ? item('unlock', () => void lock(ns, false)) : item('lock', () => void lock(ns.filter((x) => !(x.kind === 'file' ? x.locked : x.name_locked)), true))] : []),
-        ...(mine && n ? [item('share', () => setSharing(n)), ...(!n.locked ? [item('link', () => setLinking(n))] : [])] : []),
       ],
-      [item('selectAll', nodes.length ? all : undefined)],
       mine && some ? [item('remove', () => trash(ns.map((x) => x.id)))] : [],
     ]
   }
   /** What can be done with the place itself (a right click where there's nothing) */
   const placeMenu = (): MenuItem[][] => [
+    [view === 'grid' ? item('asList', () => setView('list')) : item('asGrid', () => setView('grid')), item('refresh', () => void refresh()), ...(s.nodes.some((n) => n.hidden) && !hasKey() ? [item('showLocked', () => void vaultKey())] : [])],
     writable ? [item('newFolder', newFolder), item('upload', () => pickFiles(false)), ...(v.kind === 'space' ? [item('uploadLocked', () => pickFiles(true))] : [])] : [],
-    s.nodes.some((n) => n.hidden) && !hasKey() ? [item('showLocked', () => void vaultKey())] : [],
-    [item('refresh', () => void refresh()), item('selectAll', nodes.length ? all : undefined)],
-    [view === 'grid' ? item('asList', () => setView('list')) : item('asGrid', () => setView('grid'))],
+    [item('selectAll', nodes.length ? all : undefined)],
   ]
 
   // Keys, as the menus say (a dialog or a menu open has its own; typing, the field's)
@@ -255,8 +255,11 @@ function Browser({ compact, drawer, onDrawer, onSwipes }: { compact: boolean; dr
       if (v.kind === 'space' && pressed(e, 'uploadLocked')) return go_(() => pickFiles(true))
       if (writable && pressed(e, 'upload')) return go_(() => pickFiles(false))
       if (!picked.length) return
+      // (Versions: not in the menu, in Info; its key as before, where the menu had it)
+      const one = picked.length === 1 ? picked[0]! : null
+      if (one?.kind === 'file' && one.versions && (writable || (finding && mayEdit(one))) && pressed(e, 'versions')) return go_(() => setVersions(one))
       // (one picked: what its menu has; several: what's done to all of them at once)
-      const items = menu(s.picked).flat()
+      const items = menu(s.picked).flat().flatMap((i) => [i, ...(i.items ?? [])])
       const hit = items.find((i) => i.run && i.key && (isKey(e, i.key) || (i.destructive && e.key === 'Delete')))
       if (hit) go_(hit.run!)
     }
@@ -329,7 +332,7 @@ function Browser({ compact, drawer, onDrawer, onSwipes }: { compact: boolean; dr
             {pickedOne?.kind === 'file' && !inTrash && <Button size="icon" variant="ghost" id="picked-download" aria-label={t('download')} onClick={() => void openFile(pickedOne, true).catch(fail)}><Download /></Button>}
             {(v.kind === 'space' || (finding && picked.every(isMine))) && <Button size="icon" variant="ghost" id="picked-move" aria-label={t('moveTo')} disabled={!picked.length} onClick={() => void moveAsked(picked)}><FolderInput /></Button>}
             {(v.kind === 'space' || (finding && picked.every(isMine))) && <Button size="icon" variant="ghost" id="picked-trash" aria-label={t('remove')} disabled={!picked.length} onClick={() => { void toTrash(picked.map((x) => x.id)); stopSelecting() }}><Trash2 /></Button>}
-            <ButtonMenu label={t('more')} items={menu(s.picked).flat()}>
+            <ButtonMenu label={t('more')} items={menu(s.picked)}>
               <Button size="icon" variant="ghost" aria-label={t('more')} id="picked-more" disabled={!picked.length}><MoreHorizontal /></Button>
             </ButtonMenu>
           </motion.div>
@@ -397,7 +400,7 @@ function Browser({ compact, drawer, onDrawer, onSwipes }: { compact: boolean; dr
       <div aria-hidden id="drop-here" data-on={dropping || undefined} className={cn('border-primary/60 bg-primary/5 pointer-events-none absolute inset-2 z-30 grid place-items-center rounded-xl border-2 border-dashed transition-opacity duration-200', dropping ? 'opacity-100' : 'opacity-0')}>
         <p className="bg-card rounded-full px-4 py-2 text-sm font-medium shadow">{t('dropHere', { where })}</p>
       </div>
-      <QuickLook node={lookNode} compact={compact} info={lookInfo || inTrash} onInfo={setLookInfo} onClose={() => setLooking(false)} />
+      <QuickLook node={lookNode} compact={compact} info={lookInfo || inTrash} onInfo={setLookInfo} onClose={() => setLooking(false)} onVersions={setVersions} />
       <NameDialog open={!!naming} title={namingShown?.title ?? ''} start={namingShown?.start ?? ''} onClose={() => setNaming(null)} onSave={(n) => naming!.save(n)} />
       <VersionsDialog node={versions} onClose={() => setVersions(null)} />
       {/* (corecat's, as tabcat's and bibcat's: people found as their name's typed, their photos, roles; shared at once) */}

@@ -125,6 +125,8 @@ try:
 
     def act(page, name, label):
         row(page, name).click(button='right')
+        if label in ('Share with accounts…', 'Share a link…'):  # (under Share ▸)
+            page.get_by_role('menuitem', name='Share', exact=True).click(); page.get_by_role('menuitem', name=label).wait_for()
         page.get_by_role('menuitem', name=label).click()
 
     def menu_of(page, name):
@@ -369,7 +371,7 @@ try:
     X.click('#nav-files'); X.wait_for_selector('#list [data-place=here] [data-item][data-name="paper.pdf"]'); X.click('#refresh'); X.wait_for_timeout(500)
     row(X, 'paper.pdf').click(); X.keyboard.press('i'); X.wait_for_selector('#quick-look-used >> text=Attention is all you need')
     X.keyboard.press('Escape'); X.wait_for_selector('#quick-look', state='detached')
-    act(X, 'paper.pdf', 'Move to the trash')
+    act(X, 'paper.pdf', 'Move to trash')
     X.wait_for_function("() => [...document.querySelectorAll('[role=alertdialog], [role=dialog]')].some(d => d.textContent.includes('bibcat: Attention is all you need'))")
     shot(X, 'used.png')
     X.keyboard.press('Escape'); X.wait_for_timeout(400)
@@ -427,7 +429,7 @@ try:
     D.locator('[data-drive-place=here] [data-drive-node="Doomed"]').click(); X.keyboard.press('Delete'); D.locator('[data-drive-place=here] [data-drive-node="Doomed"]').wait_for(state='detached'); X.wait_for_timeout(300)
     X.click('#drive-pick-cancel'); D.wait_for(state='detached'); X.wait_for_selector('#list [data-place=here] [data-name="Doomed"]', state='detached'); X.wait_for_selector('#list [data-place=here] [data-name="From Move"]'); now_ = rows(X)
     check('Locker two' in now_ and 'Locker' not in now_ and 'Doomed' not in now_ and 'read me.txt' in now_, f'...called off: nothing moved, and the list here as it was left there ({now_})')
-    for name in ('From Move', 'Locker two'): act(X, name, 'Move to the trash'); X.wait_for_selector(f'#list [data-place=here] [data-name="{name}"]', state='detached'); X.wait_for_timeout(400)
+    for name in ('From Move', 'Locker two'): act(X, name, 'Move to trash'); X.wait_for_selector(f'#list [data-place=here] [data-name="{name}"]', state='detached'); X.wait_for_timeout(400)
     for n_ in boss.get('/api/dbcat/store/trash').json()['nodes']:
         if n_['name_locked'] or n_['name'] in ('Doomed', 'From Move'): boss.delete(f"/api/dbcat/store/{n_['id']}/forever").raise_for_status()
     X.click('#refresh'); X.wait_for_timeout(500)
@@ -438,7 +440,7 @@ try:
 
     # ---------- shared; a link ----------
     X.click('#nav-files'); X.wait_for_selector('#list [data-place=here] [data-item][data-name="Papers"]')
-    act(X, 'Papers', 'Share')
+    act(X, 'Papers', 'Share with accounts…')
     X.wait_for_selector('#node-share-user')
     X.fill('#node-share-user', 'nobody'); X.click('#node-share-go')
     X.wait_for_selector('#node-share-error:not(:empty)')
@@ -461,17 +463,17 @@ try:
     check(set(rows(Y)) == {'big.bin', 'dropped.txt'}, f'and what is in it ({rows(Y)})')
     check(Y.locator('#upload').count() == 0 and Y.locator('#new-folder').count() == 0, 'a viewer: nothing to add there')
     items = [__import__('re').sub(r'\s*(Space|Enter|Ctrl\+.*|Shift\+.*|F\d+|[A-Z])$', '', i).strip() for i in menu_of(Y, 'big.bin')]
-    check(items[:2] == ['미리보기', '내려받기'] and not {'이름 바꾸기', '휴지통으로', '옮기기…'} & set(items), f'and only to open or download ({items})')
+    check(items[:2] == ['미리보기', '내려받기'] and not {'이름 바꾸기', '휴지통으로 이동', '옮기기…'} & set(items), f'and only to open or download ({items})')
     shot(Y, 'shared-ko-dark.png')
     # (new mail while the page is open: it comes in by itself)
     Y.wait_for_timeout(1000); Y.evaluate('() => { window.stayed = true }')
-    act(X, 'stuff.zip', 'Share'); X.wait_for_selector('#node-share-user'); X.fill('#node-share-user', 'ann'); X.click('#node-share-go'); X.wait_for_selector('#node-share-list [data-username=ann]')
+    act(X, 'stuff.zip', 'Share with accounts…'); X.wait_for_selector('#node-share-user'); X.fill('#node-share-user', 'ann'); X.click('#node-share-go'); X.wait_for_selector('#node-share-list [data-username=ann]')
     X.keyboard.press('Escape'); X.wait_for_selector('#node-share', state='detached')
     Y.wait_for_selector('#btn-mail .mail-badge', timeout=10_000)
     Y.click('#btn-mail'); Y.wait_for_selector('.mail-row >> text=stuff.zip')
     check(Y.evaluate('() => window.stayed === true'), 'new mail comes in by itself, with the page open')
     Y.keyboard.press('Escape'); Y.wait_for_selector('.mail-row', state='detached')
-    act(X, 'read me.txt', 'Link')
+    act(X, 'read me.txt', 'Share a link…')
     X.wait_for_selector('#dialog-link'); X.get_by_role('button', name='Make a link').click()
     X.wait_for_selector('#link-made input')
     url = X.input_value('#link-made input')
@@ -490,7 +492,7 @@ try:
     check(pathlib.Path(dl.value.path()).read_text() == 'hello from dbcat\n', 'opened by someone with no account: downloaded')
 
     # ---------- the trash ----------
-    act(X, 'read me (2).txt', 'Move to the trash')
+    act(X, 'read me (2).txt', 'Move to trash')
     X.wait_for_selector('#list [data-place=here] [data-item][data-name="read me (2).txt"]', state='detached')
     X.wait_for_function("() => document.querySelector('#nav-trash')?.textContent.endsWith('1')")
     check(True, 'how much is in the trash, at the side')
@@ -499,9 +501,9 @@ try:
     X.wait_for_selector('#list-empty')
     X.click('#nav-files'); X.wait_for_selector('#list [data-place=here] [data-item][data-name="read me (2).txt"]')
     check(True, 'to the trash, and restored')
-    act(X, 'read me (2).txt', 'Move to the trash'); X.click('#nav-trash'); X.wait_for_selector('#list [data-place=here] [data-item][data-name="read me (2).txt"]')
-    act(X, 'read me (2).txt', 'Delete for good')
-    X.locator('[role=alertdialog] button, #confirm button').filter(has_text='Delete for good').click()
+    act(X, 'read me (2).txt', 'Move to trash'); X.click('#nav-trash'); X.wait_for_selector('#list [data-place=here] [data-item][data-name="read me (2).txt"]')
+    act(X, 'read me (2).txt', 'Delete permanently')
+    X.locator('[role=alertdialog] button, #confirm button').filter(has_text='Delete permanently').click()
     X.wait_for_selector('#list-empty')
     check(True, 'deleted for good, asked first')
 
@@ -525,7 +527,7 @@ try:
     WANT = {'fresh.txt': '30 days', 'twelve.txt': '12 days', 'three.txt': '3 days !', 'one.txt': '1 day !', 'last.txt': 'Today !', 'late.txt': 'Today !', 'Old things': '5 days'}
     got_ = {k_: v_ for k_, v_ in left_().items() if k_ in WANT}; check(got_ == WANT, f'the trash: how long each is kept still, a folder too, three days or fewer marked ({got_})')
     heads_ = G.locator('#columns [data-col]').evaluate_all('hs => hs.map(h => h.innerText.trim())'); check(heads_ == ['Name', 'Size', 'Type', 'Deleted', 'Time left'], f'a column at the right end, and Deleted for when it was put there ({heads_})')
-    tip_ = row(G, 'twelve.txt').locator('[data-left]').get_attribute('title'); day_ = noon_ + datetime.timedelta(days=12); check(tip_ == f"Deleted for good on {day_:%B} {day_.day}, {day_.year}", f'its tooltip: the day ({tip_})'); shot(G, 'trash.png')
+    tip_ = row(G, 'twelve.txt').locator('[data-left]').get_attribute('title'); day_ = noon_ + datetime.timedelta(days=12); check(tip_ == f"Deleted permanently on {day_:%B} {day_.day}, {day_.year}", f'its tooltip: the day ({tip_})'); shot(G, 'trash.png')
     mine2_ = lambda page=G: [n_ for n_ in rows(page) if n_ in WANT]
     G.click('#columns [data-sort=goes]'); G.wait_for_timeout(600); up_ = mine2_(); G.click('#columns [data-sort=goes]'); G.wait_for_timeout(600); down_ = mine2_()
     check(up_ == ['Old things', 'late.txt', 'last.txt', 'one.txt', 'three.txt', 'twelve.txt', 'fresh.txt'] and down_ == ['Old things', 'fresh.txt', 'twelve.txt', 'three.txt', 'one.txt', 'last.txt', 'late.txt'], f'sorted by it, soonest first, and the other way ({up_}, {down_})')
@@ -621,7 +623,7 @@ try:
     X.wait_for_timeout(900); b, r = look_settled(), row(X, 'f-photo.jpg').bounding_box()
     check(b['y'] <= r['y'] + 1 and b['y'] + b['height'] >= r['y'] and rows(X) == ['a-wide.png', 'b-tall.png', 'f-photo.jpg', 'g-thin.png'], f'and only those two gone, the look by its file ({rows(X)})')
     X.keyboard.press('ArrowDown'); X.wait_for_selector('#quick-look img[alt="g-thin.png"]')
-    act(X, 'g-thin.png', 'Move to the trash'); X.wait_for_selector('#list [data-place=here] [data-name="g-thin.png"]', state='detached')
+    act(X, 'g-thin.png', 'Move to trash'); X.wait_for_selector('#list [data-place=here] [data-name="g-thin.png"]', state='detached')
     check(looked() == 'f-photo.jpg' and picked_now() == ['f-photo.jpg'], f"the last, by its menu: the one before ({looked()})")
     X.wait_for_timeout(500); X.keyboard.press('ArrowUp'); X.wait_for_selector('#quick-look img[alt="b-tall.png"]')
     check(X.evaluate('() => window.shut') == 0, 'the arrows go on from there, and the look never closed on the way')
@@ -636,7 +638,7 @@ try:
     X.keyboard.press('Escape'); X.wait_for_function(f'() => !({asked})()'); X.wait_for_timeout(300)
     check(looked() == 'b-used.pdf' and picked_now() == ['b-used.pdf'] and 'b-used.pdf' in rows(X), 'called off: still it, picked and looked at')
     X.keyboard.press('Delete'); X.wait_for_function(asked); X.wait_for_timeout(300)
-    X.locator('[role=alertdialog] button, #confirm button').filter(has_text='Move to the trash').click()
+    X.locator('[role=alertdialog] button, #confirm button').filter(has_text='Move to trash').click()
     X.wait_for_selector('#list [data-place=here] [data-name="b-used.pdf"]', state='detached')
     check(looked() == 'f-photo.jpg', f'yes: on to the next ({looked()})')
     X.wait_for_timeout(400); X.keyboard.press('Delete'); X.wait_for_selector('#quick-look img[alt="b-tall.png"]')
@@ -893,16 +895,16 @@ try:
     check(places_ == {'otter mine.txt': 'My files / Yarns / Wool', 'otter of bibcat.txt': places_['otter of bibcat.txt'], 'otter read.txt': 'Shared with me / Read only / Inner', 'otter edit.txt': 'Shared with me / To edit'} and 'bibcat' in places_['otter of bibcat.txt'], f"found everywhere, each with where it is; not the trash's, nor what isn't shared ({places_})")
     check(row(F, 'otter mine.txt').locator('mark').inner_text() == 'otter', 'and what was searched for marked in the name')
     can = {n: [x.split('\n')[0] for x in menu_of(F, n)] for n in ALL}; has = lambda n, *w_: [any(x.startswith(k) for x in can[n]) for k in w_]
-    DO = ('Show in its folder', 'Download', 'Rename', 'Make a copy', 'Move to…', 'Move to the trash', 'Share', 'Link', 'Lock with')
-    check(has('otter mine.txt', *DO) == [True] * 9 and has('otter of bibcat.txt', *DO) == [True] * 9, f"its own, in My files or an app's space: all that may be done to it there ({has('otter mine.txt', *DO)}, {has('otter of bibcat.txt', *DO)})")
-    check(has('otter read.txt', *DO) == [True, True] + [False] * 7, f"shared to read: shown, looked at and downloaded only ({has('otter read.txt', *DO)})")
-    check(has('otter edit.txt', *DO) == [True, True, True, True] + [False] * 5, f"shared to edit: renamed and copied too ({has('otter edit.txt', *DO)})")
+    DO = ('Show in its folder', 'Download', 'Rename', 'Make a copy', 'Move to…', 'Move to trash', 'Share', 'Lock with')
+    check(has('otter mine.txt', *DO) == [True] * 8 and has('otter of bibcat.txt', *DO) == [True] * 8, f"its own, in My files or an app's space: all that may be done to it there ({has('otter mine.txt', *DO)}, {has('otter of bibcat.txt', *DO)})")
+    check(has('otter read.txt', *DO) == [True, True] + [False] * 6, f"shared to read: shown, looked at and downloaded only ({has('otter read.txt', *DO)})")
+    check(has('otter edit.txt', *DO) == [True, True, True, True] + [False] * 4, f"shared to edit: renamed and copied too ({has('otter edit.txt', *DO)})")
     def both(*names):
         F.keyboard.press('Escape') if F.locator('[role=menu]').count() else None
         for k_, n in enumerate(names): row(F, n).click(modifiers=['Control'] if k_ else [])
         return [x.split('\n')[0] for x in menu_of(F, names[0])]
     mixed, owned = both('otter mine.txt', 'otter read.txt'), both('otter mine.txt', 'otter of bibcat.txt')
-    check(not any(x.startswith(('Move', 'Make', 'Lock', 'Rename')) for x in mixed) and any(x.startswith('Move to the trash') for x in owned) and any(x.startswith('Move to…') for x in owned), f'several, from different places: only what may be done to each of them ({mixed}; {owned})')
+    check(not any(x.startswith(('Move', 'Make', 'Lock', 'Rename')) for x in mixed) and any(x.startswith('Move to trash') for x in owned) and any(x.startswith('Move to…') for x in owned), f'several, from different places: only what may be done to each of them ({mixed}; {owned})')
     both('otter mine.txt', 'otter read.txt'); F.keyboard.press('Delete'); F.wait_for_timeout(600); check(sorted(rows(F)) == sorted(ALL), 'and Delete with one among them that is only to read: nothing done')
     a_, b_ = row(F, 'otter read.txt').bounding_box(), F.locator('#nav-trash').bounding_box()
     F.mouse.move(a_['x'] + 200, a_['y'] + 10); F.mouse.down(); F.mouse.move(b_['x'] + 60, b_['y'] + 10, steps=10); F.wait_for_timeout(200); F.mouse.up(); F.wait_for_timeout(900)
@@ -981,7 +983,8 @@ try:
     u_ = boss.post('/api/dbcat/store/uploads', json={'name': 'two.txt', 'size': len(raw_), 'type': 'text/plain', 'blocks': [[h_, len(raw_)]], 'sha256': h_, 'replace': two_}); u_.raise_for_status(); u_ = u_.json()
     if h_ in u_['missing']: boss.put(f"/api/dbcat/store/uploads/{u_['upload']}/blocks/{h_}", content=raw_, headers={'Content-Type': 'application/octet-stream'}).raise_for_status()
     boss.post(f"/api/dbcat/store/uploads/{u_['upload']}/done", json={}).raise_for_status(); V.click('#refresh'); V.wait_for_timeout(900)
-    act(V, 'two.txt', 'Versions'); V.wait_for_selector('[role=dialog] >> text=Download'); V.wait_for_timeout(600)
+    row(V, 'two.txt').click(); V.keyboard.press('v');  # (Versions: V, or Info's Show; not in the menu)
+    V.wait_for_selector('[role=dialog] >> text=Download'); V.wait_for_timeout(600)
     stays('an earlier version, in its dialog', lambda: V.locator('[role=dialog]').get_by_role('button', name='Download').last.click(), keeps=lambda p: p.locator('[role=dialog]').count() == 1)
     V.keyboard.press('Escape'); V.wait_for_timeout(500)
     # (refused: an address the server takes no more (its real answer), and no answer at all: the page stays, and it's told)
@@ -1049,7 +1052,7 @@ try:
     Z.locator('#list [data-place=here] [data-item]').first.click(button='right'); look('a menu'); Z.keyboard.press('Escape')
     Z.keyboard.press('Control+f'); Z.keyboard.type('<b class'); Z.wait_for_function("() => document.querySelectorAll('#list [data-place=here] mark').length >= 4"); look('searched for'); Z.keyboard.press('Escape'); Z.wait_for_timeout(500)
     Z.locator('aside').get_by_text('Mailbox').click(); Z.wait_for_selector('[role=dialog]'); look('the mailbox'); Z.keyboard.press('Escape'); Z.wait_for_timeout(500)
-    Z.click('#nav-files'); row(Z, 'Together').wait_for(); act(Z, 'Together', 'Share'); Z.wait_for_selector('[role=dialog]'); Z.wait_for_function("() => document.querySelector('[role=dialog]').textContent.includes('<b class')"); look('shared with'); Z.keyboard.press('Escape'); Z.wait_for_timeout(400)
+    Z.click('#nav-files'); row(Z, 'Together').wait_for(); act(Z, 'Together', 'Share with accounts…'); Z.wait_for_selector('[role=dialog]'); Z.wait_for_function("() => document.querySelector('[role=dialog]').textContent.includes('<b class')"); look('shared with'); Z.keyboard.press('Escape'); Z.wait_for_timeout(400)
     mine_ = boss.post('/api/dbcat/store/folders', json={'name': f'{EVIL} mine'}).json()['id']; Z.click('#refresh'); row(Z, 'Together').wait_for(); Z.wait_for_timeout(500); Z.locator('#list [data-place=here] [data-item]', has_text=' mine').first.click(); Z.keyboard.press('Delete'); look('told of the trash'); Z.click('#nav-trash'); look('the trash')
     check(all(a for a, _ in said_.values()) and sum(b for _, b in said_.values()) >= 12, f'names with markup, wherever they are shown: words, never markup ({said_})')
     Z.evaluate("() => localStorage.removeItem('evil')")

@@ -70,7 +70,7 @@ that works for ten minutes.
 Whoever runs the server can see what's on it, except what you lock with your vault. If you forget the vault password, nobody can open
 what it locked.
 
-What you delete for good still counts towards your storage for a while, 15 days at first: the server keeps the bytes as long as its
+What you delete permanently still counts towards your storage for a while, 15 days at first: the server keeps the bytes as long as its
 database backups go back.
 
 ## Your own server

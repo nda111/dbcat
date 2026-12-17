@@ -2,6 +2,20 @@
 
 What changed in each release of dbcat. Its web app and its plugin for the server (`dbcat-server`) have one version together.
 
+## 1.1.0 (2026-12-17)
+
+**New**
+- What's new: a lightbulb at the foot of the side, lit while there's news you haven't opened. It opens pages on what dbcat does, to turn
+  with the arrows, a swipe or the wheel. It never opens by itself; once opened, it goes out.
+
+**Changed**
+- Right-click menus are shorter, in the same order as in the other CSW Studio apps: open and look, change, share and arrange, then the
+  trash. A phone's menu is the same, with its lines between groups.
+- "Share ▸" holds "Share with accounts…" and "Share a link…" (S and L as before).
+- A file's versions are in Info (I), where the Versions row has "Show"; V as before.
+- "Select all" is in the menu of a folder's empty space, and Ctrl+A.
+- The same words as the other apps: "Move to trash" and, in the trash, "Delete permanently".
+
 ## 1.0.0 (2026-12-17)
 
 The first release: the files app of CSW Studio, for the files on your own server.
