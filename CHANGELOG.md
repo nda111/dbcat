@@ -2,6 +2,16 @@
 
 What changed in each release of dbcat. Its web app and its plugin for the server (`dbcat-server`) have one version together.
 
+## 1.1.1 (2026-12-18)
+
+**Changed**
+- On a touch screen, a menu's button (a file's ⋮, More) opens its menu as your finger lets go, as any other button does, not as it
+  touches. Scrolling that starts on one no longer opens it.
+
+**Fixed**
+- A menu's button pressed again while its menu was fading out could open the menu and close it at once.
+- A file carried by a finger is dropped where the finger was, and the list no longer pulls at its ends meanwhile.
+
 ## 1.1.0 (2026-12-17)
 
 **New**

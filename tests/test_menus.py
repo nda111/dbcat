@@ -179,6 +179,15 @@ try:
         P.get_by_role('menuitem', name='Share', exact=True).tap(); P.wait_for_timeout(600); back = rows_of(P)
         check(back == WANT['file'], f'...tapped: back to the menu ({back})')
         close(P)
+        # (its ⋮ opens as the finger lets go, not as it touches; a finger that moves on from it, a scroll, opens nothing)
+        b = P.locator(f"{row('Reading list.txt')} [data-row-menu]").bounding_box(); x, y = b['x'] + b['width'] / 2, b['y'] + b['height'] / 2
+        cdp = P.context.new_cdp_session(P); finger = lambda kind, *at: cdp.send('Input.dispatchTouchEvent', {'type': kind, 'touchPoints': [{'x': at[0], 'y': at[1]}] if at else []})
+        menus = lambda: P.locator('[role=menu]').count()
+        finger('touchStart', x, y); P.wait_for_timeout(120); down = menus(); finger('touchEnd'); P.wait_for_selector('[role=menu]'); check(down == 0 and rows_of(P) == WANT['file'], 'a phone: ⋮ opens as the finger lets go, with all its rows')
+        close(P)
+        finger('touchStart', x, y)
+        for k in range(1, 9): finger('touchMove', x, y + 6 * k)
+        finger('touchEnd'); P.wait_for_timeout(400); check(menus() == 0, '...a scroll begun on it opens nothing')
     browser.close(); p.stop()
 finally:
     server.terminate(); server.wait(10)
