@@ -990,7 +990,8 @@ try:
     V.locator('#dialog-versions [data-version-delete]').last.click(); V.wait_for_selector('#confirm-ok'); V.click('#confirm-ok')
     V.wait_for_selector('#dialog-versions >> text=No earlier versions.', timeout=10_000)
     check(boss.get(f'/api/dbcat/store/{two_}/versions').json()['versions'] == [], "an earlier version deleted in its dialog, asked first; the list says there's none")
-    V.keyboard.press('Escape'); V.wait_for_timeout(500)
+    V.wait_for_selector('#confirm-ok', state='detached'); V.wait_for_timeout(300); V.keyboard.press('Escape')
+    V.wait_for_selector('#dialog-versions', state='detached', timeout=5000); V.wait_for_timeout(300)
     # (refused: an address the server takes no more (its real answer), and no answer at all: the page stays, and it's told)
     import re as re_
     def refused(what, how):
