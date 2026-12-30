@@ -4,6 +4,7 @@
 import { useSyncExternalStore } from 'react'
 import { HUB, hub, type HubState } from '@corecat/client'
 import { hubOrigin as siteHub } from '@corecat/client/site'
+import { forgetRecentCommands } from '@corecat/ui/ask'
 
 export type Me = { id: number; username: string; name: string; avatar: string | null; color?: string; admin?: boolean }
 export type Conn = { loaded: boolean; hub: HubState; me: Me | null }
@@ -42,7 +43,9 @@ export function startHub(): Promise<Conn> {
   started ??= (async () => {
     hubKnown = await hubOrigin()
     if (!hubKnown) { set({ loaded: true }); return conn }
-    hub.on('change', (s) => { set({ hub: s }); void lookMeUp() })
+    // (signed out: the hub answered, with no server: the commands asked before go from this browser with the account (csw-studio's
+    // CLAUDE.md); offline is no sign-out, and nothing goes)
+    hub.on('change', (s) => { if (s.hub && !s.server) forgetRecentCommands(); set({ hub: s }); void lookMeUp() })
     const s = await hub.ready({ hub: hubKnown, wait: 8000 }).catch(() => hub.state)
     set({ loaded: true, hub: s })
     await lookMeUp()

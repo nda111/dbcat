@@ -986,6 +986,10 @@ try:
     row(V, 'two.txt').click(); V.keyboard.press('v');  # (Versions: V, or Info's Show; not in the menu)
     V.wait_for_selector('[role=dialog] >> text=Download'); V.wait_for_timeout(600)
     stays('an earlier version, in its dialog', lambda: V.locator('[role=dialog]').get_by_role('button', name='Download').last.click(), keeps=lambda p: p.locator('[role=dialog]').count() == 1)
+    # (deleted for good from there (corecat 1.13), asked first: it can't be brought back)
+    V.locator('#dialog-versions [data-version-delete]').last.click(); V.wait_for_selector('#confirm-ok'); V.click('#confirm-ok')
+    V.wait_for_selector('#dialog-versions >> text=No earlier versions.', timeout=10_000)
+    check(boss.get(f'/api/dbcat/store/{two_}/versions').json()['versions'] == [], "an earlier version deleted in its dialog, asked first; the list says there's none")
     V.keyboard.press('Escape'); V.wait_for_timeout(500)
     # (refused: an address the server takes no more (its real answer), and no answer at all: the page stays, and it's told)
     import re as re_

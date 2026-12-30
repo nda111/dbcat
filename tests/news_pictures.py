@@ -1,7 +1,8 @@
 """The pictures of dbcat's "What's new" (apps/web/public/news), made from invented files only: made-up names, accounts and words,
 pictures drawn here; nothing real in them, nothing asked outside. 800×500, light, webp. It runs as tests/test_app.py does: a
 corecat server on this computer with dbcat's plugin and bibcat and pdfcat stood in for, corecat's test hub, the test build.
-uv run python tests/news_pictures.py"""
+uv run python tests/news_pictures.py [1.2.0] (1.0.0's, or 1.2.0's: corecat 1.13's command window about the picked files, a change
+askcat asks first with the rows marked, and a file's versions; a made-up askcat on the test server answering as written here)"""
 import functools, hashlib, http.server, io, json, os, pathlib, random, re, socket, subprocess, sys, tempfile, threading, time
 import httpx
 from PIL import Image, ImageDraw, ImageFilter
@@ -10,7 +11,8 @@ from playwright.sync_api import sync_playwright
 for name in ('DISPLAY', 'WAYLAND_DISPLAY'): os.environ.pop(name, None)
 ROOT = pathlib.Path(__file__).resolve().parent.parent; OUT = ROOT / 'apps/web/public/news'; OUT.mkdir(exist_ok=True)
 CHROME = pathlib.Path.home() / '.cache/ms-playwright/chromium-1255/chrome-linux64/chrome'
-VERSION = '1.0.0'
+VERSION = sys.argv[1] if len(sys.argv) > 1 else '1.0.0'
+assert VERSION in ('1.0.0', '1.2.0'), VERSION
 PASSWORD = 'correct horse'
 # (names of anything real that must never show: people, papers, places)
 REAL = re.compile(r'(?i)airlab|ghyeok|geunhyeok|khu|mask r-cnn|attention is all|resnet|imagenet')
@@ -72,6 +74,12 @@ web = http.server.ThreadingHTTPServer(('localhost', 0), functools.partial(Quiet,
 threading.Thread(target=web.serve_forever, daemon=True).start()
 home = f'http://localhost:{web.server_port}/'
 data = tempfile.mkdtemp(prefix='dbcat-news-srv-')
+ASKED = 'Which lanes have the most cats?'
+TIDY = 'Put these three in Field notes'
+SAY = {} if VERSION != '1.2.0' else {
+    ASKED: {'text': 'In **Cat census 2026.csv**, every seventh lane counts the most: six cats each, *Lane 6*, *Lane 13*, *Lane 20* and on. '
+                    'Your **Reading list.md** has *Sunbeam Naps* on it, if you want to know why they gather there.'},
+    TIDY: {'text': 'I’ll move them there:', 'card': {'tool': 'move', 'args': {'paths': ['Cat census 2026.csv', 'Whisker study, draft 3.pdf', 'Reading list.md'], 'to': 'Field notes'}}}}
 SERVE = f"""
 from corecat import App, config as C
 from corecat.server import create_app
@@ -79,8 +87,29 @@ import dbcat_server.plugin as dbcat
 import uvicorn
 import corecat.core as K
 K.API_PER_MINUTE = 100_000
+# (1.2.0: a pretend askcat, answering each prompt as SAY has it; a card's words dbcat's own)
+SAY = {SAY!r}
+asked = []
+class Pretend:
+    def __init__(self, core): self.core = core
+    def ready(self, user): return {{'ready': True, 'model': 'Local model'}}
+    def start(self, a):
+        asked.append({{'prompt': a.prompt, 'lang': a.lang}}); a.lent.close()
+        return {{'run': f'r{{len(asked)}}', 'chat': 'c1'}}
+    def state(self, user, app, run, after, tafter):
+        say = SAY[asked[-1]['prompt']]; k = say.get('card')
+        card = k and {{'id': 'k1', 'kind': 'change', 'name': 'dbcat_' + k['tool'], 'app': 'dbcat', 'tool': k['tool'], 'args': k['args'],
+                       **self.core.tools.card_view(user, 'dbcat', k['tool'], k['args'], asked[-1]['lang'])}}
+        return {{'at': 1, 'done': not card, 'text': say['text'], 'card': card}}
+    def stop(self, *a): pass
+    def approve(self, *a): pass
+    def picture(self, *a): return {{'file': 'p'}}
+askcat = []
+if SAY:
+    askcat = [App(name='askcat', version='1.0.0', provides=['ask'])]
+    askcat[0].provide('ask')(lambda core: Pretend(core))
 cfg = C.load({data!r}, port={SERVER}, hub_origins={HUB!r})
-uvicorn.run(create_app(cfg, apps=[dbcat.app, App(name='bibcat', version='2.0.0'), App(name='pdfcat', version='2.0.0')]), host='127.0.0.1', port={SERVER}, log_level='warning')
+uvicorn.run(create_app(cfg, apps=[dbcat.app, App(name='bibcat', version='2.0.0'), App(name='pdfcat', version='2.0.0'), *askcat]), host='127.0.0.1', port={SERVER}, log_level='warning')
 """
 server = subprocess.Popen([str(ROOT / '.venv/bin/python'), '-c', SERVE], cwd=str(ROOT),
                           env={**env, 'CORECAT_NO_UPDATES': '1', 'CORECAT_NO_MDNS': '1', 'CORECAT_NO_TAILSCALE': '1', 'CORECAT_NO_DIALOG': '1'})
@@ -140,6 +169,37 @@ try:
     page.wait_for_selector('#list [data-place=here] [data-item][data-name="Field notes"]')
     row = lambda name: page.locator(f'#list [data-place=here] [data-item][data-name="{name}"]')
 
+    def picture(el, name, pad=60):
+        """The element and a margin round it, widened to 16:10, at 800×500"""
+        page.mouse.move(2, 2); page.wait_for_timeout(1200)
+        text = page.locator('body').inner_text(); assert not REAL.search(text), REAL.search(text)
+        b = page.locator(el).bounding_box(); vw, vh = page.viewport_size['width'], page.viewport_size['height']
+        w = max(b['width'] + 2 * pad, (b['height'] + 2 * pad) * 1.6); h = w / 1.6
+        if w > vw: w, h = vw, vw / 1.6
+        x = min(max(0, b['x'] + b['width'] / 2 - w / 2), vw - w); y = min(max(0, b['y'] + b['height'] / 2 - h / 2), vh - h)
+        im = Image.open(io.BytesIO(page.screenshot(clip={'x': x, 'y': y, 'width': w, 'height': h}))).convert('RGB').resize((800, 500), Image.LANCZOS); q = 86
+        while True:
+            buf = io.BytesIO(); im.save(buf, 'WEBP', quality=q, method=6)
+            if buf.tell() < 150_000 or q < 40: break
+            q -= 8
+        (OUT / f'{VERSION}-{name}.webp').write_bytes(buf.getvalue()); print(f'{VERSION}-{name}.webp', buf.tell(), flush=True)
+
+    def ask(names, prompt, send=True):
+        """corecat 1.13's command window (Ctrl+K) about these picked, the prompt typed (and sent)"""
+        page.keyboard.press('Escape'); page.wait_for_timeout(300)
+        row(names[0]).click()
+        for n in names[1:]: row(n).click(modifiers=['Control'])
+        page.keyboard.press('Control+k'); page.wait_for_selector('[data-command-box] [data-command-field]', state='visible'); page.mouse.move(2, 2)
+        page.fill('[data-command-field]', ''); page.keyboard.type(prompt, delay=15)
+        if send: page.keyboard.press('Enter')
+
+    def again(who, nid, name, raw, kind):
+        """A newer version of a file (its earlier one kept)"""
+        h = hashlib.sha256(raw).hexdigest()
+        u = who.post('/api/dbcat/store/uploads', json={'name': name, 'size': len(raw), 'type': kind, 'blocks': [[h, len(raw)]], 'sha256': h, 'replace': nid}); u.raise_for_status(); u = u.json()
+        if h in u['missing']: who.put(f"/api/dbcat/store/uploads/{u['upload']}/blocks/{h}", content=raw, headers={'Content-Type': 'application/octet-stream'}).raise_for_status()
+        who.post(f"/api/dbcat/store/uploads/{u['upload']}/done", json={}).raise_for_status()
+
     def still(name):
         page.mouse.move(2, 2); page.wait_for_timeout(900)
         text = page.locator('body').inner_text(); assert not REAL.search(text), REAL.search(text)
@@ -150,6 +210,26 @@ try:
             q -= 8
         (OUT / f'{VERSION}-{name}.webp').write_bytes(buf.getvalue()); print(f'{VERSION}-{name}.webp', buf.tell(), flush=True)
 
+    if VERSION == '1.2.0':
+        page.add_style_tag(content='[data-sonner-toaster] { display: none !important }')
+        page.wait_for_selector('[data-command-cat]', state='visible')
+        # 1: the command window about the picked files: what it's about, and what to ask
+        ask(['Cat census 2026.csv', 'Reading list.md'], ASKED, send=False); page.wait_for_selector('[data-command-suggestion]'); still('ask')
+        # 2: a change askcat asks for first: one card for the three, each ticked, the rows marked in the list
+        ask(['Cat census 2026.csv', 'Whisker study, draft 3.pdf', 'Reading list.md'], TIDY)
+        page.wait_for_selector('[data-command-card] [data-ask-row]', timeout=15_000); page.wait_for_selector('[data-row][data-ask-mark]')
+        assert page.locator('[data-row][data-ask-mark]').count() == 3; still('tools')
+        page.click('[data-command-card] [data-ask-deny]'); page.wait_for_selector('[data-command-card]', state='detached')
+        page.keyboard.press('Escape'); page.wait_for_timeout(400); page.keyboard.press('Escape')
+        # 3: a file's versions, each deleted from there, or all the earlier ones
+        study = [n for n in mina.get('/api/dbcat/store').json()['nodes'] if n['name'] == 'Whisker study, draft 3.pdf'][0]['id']
+        for k in (5, 6): again(mina, study, 'Whisker study, draft 3.pdf', PDF(2_400_000 + k * 9_000, k), 'application/pdf')
+        page.click('#refresh'); page.wait_for_timeout(900); page.keyboard.press('Escape')
+        row('Whisker study, draft 3.pdf').click(); page.keyboard.press('v'); page.wait_for_selector('#dialog-versions [data-versions-delete]')
+        page.wait_for_timeout(600); picture('#dialog-versions', 'versions', pad=40)
+        assert not outside, outside
+        print('nothing asked outside', flush=True)
+        browser.close(); p.stop(); sys.exit()
     # 1: My files
     row('Whisker study, draft 3.pdf').click(); still('files')
     # 2: a quick look

@@ -40,10 +40,27 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         run: test "v${{ steps.version.outputs.version }}" = "$GITHUB_REF_NAME"
       - run: npm run typecheck
+      - name: The build time of the wheel already on the release, if one is (built again at that time, it is the same bytes)
+        id: built
+        if: env.PUBLISH == 'true' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release download "$GITHUB_REF_NAME" -p '*.whl' -D kept-first 2>/dev/null && ls kept-first/*.whl >/dev/null 2>&1; then
+            at=$(unzip -p kept-first/*.whl 'dbcat_server/web/assets/index-*.js' | grep -oE 'new Date\(`[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z`\)' | head -1 | grep -oE '[0-9]{4}-[^`]+Z')
+            test -n "$at"
+            echo "The release's wheel was built at $at: built again at that time"
+            echo "at=$at" >> "$GITHUB_OUTPUT"
+          fi
+          rm -rf kept-first
       - name: dbcat, built (for the plugin's wheel)
+        env:
+          DBCAT_BUILT: ${{ steps.built.outputs.at }}
         run: npm run build -w @dbcat/web
       - name: The plugin, in a CSW Studio server
         run: uv run --frozen python tests/test_plugin.py
+      - name: Its tools, for askcat
+        run: uv run --frozen python tests/test_tools.py
       - name: The plugin's wheel
         run: uv build --wheel apps/plugin -o dist
       - name: The release's notes (CHANGELOG.md's section for this version)
@@ -61,6 +78,27 @@ jobs:
         if: env.PUBLISH == 'true' && startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        # (a release that already has its wheel, put there from the local stage before the tag (1.2.0 on: a draft with the staged
+        # wheel, then published), keeps it: hubcat locks that wheel's sha256. This build's wheel is then only compared with it, by what
+        # it holds (RECORD and WHEEL left out): the job fails if they differ)
         run: |
-          gh release upload "${GITHUB_REF_NAME}" dist/*.whl --clobber \
-            || gh release create "${GITHUB_REF_NAME}" dist/*.whl --title "dbcat ${GITHUB_REF_NAME}" --notes-file notes.md
+          have=$(gh release view "$TAG" --json assets -q '.assets | length' 2>/dev/null || echo none)
+          if [[ "$have" == none ]]; then
+            gh release create "$TAG" dist/*.whl --title "dbcat $TAG" --notes-file notes.md
+          elif [[ "$have" == 0 ]]; then
+            gh release upload "$TAG" dist/*.whl
+          else
+            echo "The release has its wheel already; it is kept. Compared with this build's:"
+            mkdir -p kept && gh release download "$TAG" -p '*.whl' -D kept
+            (cd kept && sha256sum *); (cd dist && sha256sum *.whl)
+            differ=0
+            for f in dist/*.whl; do
+              n=$(basename "$f"); k="kept/$n"
+              if [[ ! -f "$k" ]]; then echo "$n: not on the release"; differ=1; continue; fi
+              rm -rf cmp && mkdir -p cmp/a cmp/b
+              (cd cmp/a && unzip -q "../../$f"); (cd cmp/b && unzip -q "../../$k"); rm -f cmp/*/*.dist-info/{RECORD,WHEEL}
+              if diff -r cmp/a cmp/b; then echo "$n: the same files"; else echo "$n: differs"; differ=1; fi
+            done
+            exit $differ
+          fi

@@ -5,6 +5,7 @@ import { isKey, type Key } from '@corecat/ui/lib/keys'
 import { CheckCheck, Eye, Info, FileLock, KeyRound, Lock, LockOpen, Copy, Download, ExternalLink, FolderInput, FolderOpen, FolderPlus, FolderSearch, History, LayoutGrid, Link2, List, Pencil, RefreshCw, Redo2, RotateCcw, Search, Share2, Star, StarOff, Trash2, Undo2, Upload, Users } from 'lucide-react'
 import type { ComponentType } from 'react'
 import { t, type TextKey } from './i18n'
+import { AskIcon } from './icons'
 
 type Command = { label: TextKey; icon: ComponentType<{ className?: string }>; shortcut?: string; key?: Key; also?: Key[]; destructive?: boolean; /** it opens a dialog */ focuses?: boolean }
 export const COMMANDS = {
@@ -14,6 +15,7 @@ export const COMMANDS = {
   download: { label: 'download', icon: Download, shortcut: 'Ctrl+S', key: { key: 's', ctrl: true } },
   openTab: { label: 'open', icon: ExternalLink },
   info: { label: 'info', icon: Info, shortcut: 'I', key: { key: 'i' } },
+  ask: { label: 'ask', icon: AskIcon },
   rename: { label: 'rename', icon: Pencil, shortcut: 'F2', key: { key: 'f2' }, focuses: true },
   moveTo: { label: 'moveTo', icon: FolderInput, shortcut: 'M', key: { key: 'm' }, focuses: true },
   copy: { label: 'copy', icon: Copy, shortcut: 'C', key: { key: 'c' } },

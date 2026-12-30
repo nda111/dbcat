@@ -2,6 +2,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import { Button } from '@corecat/ui/components/button'
+import { confirm } from '@corecat/ui/components/confirm'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@corecat/ui/components/dialog'
 import { Grows } from '@corecat/ui/components/grows'
 import { Input } from '@corecat/ui/components/input'
@@ -60,7 +61,7 @@ export function NameDialog({ open, title, start, onClose, onSave }: { open: bool
   )
 }
 
-/** A file's versions: each downloaded, or made the file again */
+/** A file's versions: each downloaded, made the file again, or deleted for good (one, or all the earlier ones: corecat 1.13) */
 export function VersionsDialog({ node: asked, onClose }: { node: Node | null; onClose: () => void }) {
   const node = useLast(asked)
   const [list, setList] = useState<{ object: string; at: number; size: number }[] | null>(null), [err, setErr] = useState('')
@@ -68,6 +69,18 @@ export function VersionsDialog({ node: asked, onClose }: { node: Node | null; on
   const back = async (object: string) => {
     onClose()
     await restoreVersion(node!, object)
+  }
+  const drop = async (object?: string) => {
+    const n = list?.length ?? 0
+    const yes = await confirm({ title: object ? t('versionDeleteTitle') : t('versionsDeleteTitle', { n: String(n) }), text: t('purgeText'), ok: t('versionDelete'), danger: true })
+    if (!yes) return
+    setErr('')
+    try {
+      const r = await hub.api('DELETE', `/api/dbcat/store/${node!.id}/versions${object ? `/${object}` : ''}`)
+      if (r.status >= 400) throw new FilesError(r.status, String((r.body as { detail?: unknown } | null)?.detail ?? r.status))
+      setList((r.body as { versions: { object: string; at: number; size: number }[] }).versions)
+      toast(t(object ? 'versionDeleted' : 'versionsDeleted'))
+    } catch (e) { setErr(why(e)) }
   }
   return (
     <Shell open={!!asked} onClose={onClose} title={node ? t('versionsTitle', { name: node.name }) : ''} id="dialog-versions">
@@ -79,9 +92,11 @@ export function VersionsDialog({ node: asked, onClose }: { node: Node | null; on
             <span className="flex-1">{when(v.at)}</span><span className="text-muted-foreground">{bytes(v.size)}</span>
             <Button size="xs" variant="outline" onClick={() => void openFile(node!, true, v.object).catch((e) => setErr(why(e)))}>{t('download')}</Button>
             <Button size="xs" variant="outline" onClick={() => void back(v.object)}>{t('restore')}</Button>
+            <Button size="icon-xs" variant="ghost" aria-label={t('versionDelete')} title={t('versionDelete')} data-version-delete onClick={() => void drop(v.object)}><Trash2 /></Button>
           </li>
         ))}
       </ul>
+      {!!list?.length && list.length > 1 && <Button size="sm" variant="ghost" className="text-destructive self-start" data-versions-delete onClick={() => void drop()}>{t('versionsDelete')}</Button>}
       <Said text={err} />
     </Shell>
   )

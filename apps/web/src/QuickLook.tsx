@@ -11,6 +11,7 @@ import { ChevronRight, Download, ExternalLink, Folder, Info, KeyRound, X } from 
 import { AnimatePresence, motion } from 'motion/react'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
+import { AskButton } from './ask'
 import { IconOf, sizeOf, typeOf } from './FileList'
 import { bytes, full, t, timeLeft, when } from './i18n'
 import { factsOf, type Fact } from './meta'
@@ -61,7 +62,7 @@ function placeFor(id: string, compact: boolean, sized: (room: Size) => Size): Bo
   return { x: Math.min(x, innerWidth - MARGIN - width), y, width, height }
 }
 
-export function QuickLook({ node, compact, info, onInfo, onClose, onVersions }: { node: Item | null; compact: boolean; /** what it is, rather than what's in it */ info: boolean; onInfo: (on: boolean) => void; onClose: () => void; /** its earlier versions' window (Info's "Show"; none: not shown) */ onVersions?: (n: Item) => void }) {
+export function QuickLook({ node, compact, info, onInfo, onClose, onVersions, onAsk }: { node: Item | null; compact: boolean; /** what it is, rather than what's in it */ info: boolean; onInfo: (on: boolean) => void; onClose: () => void; /** its earlier versions' window (Info's "Show"; none: not shown) */ onVersions?: (n: Item) => void; /** askcat asked about it, the box by this button (none: no askcat here, or it can't be: locked, in the trash) */ onAsk?: (at: HTMLElement) => void }) {
   // (its place is found anew each time it opens: closed, the old one is forgotten, and it opens at the new file's, not sliding from there)
   const [box, setBox] = useState<Box | null>(null)
   // (a picture, a video, a PDF: the panel takes its shape. Till that's known (a moment), it isn't opened yet, or stays the size it was
@@ -107,6 +108,7 @@ export function QuickLook({ node, compact, info, onInfo, onClose, onVersions }: 
               <motion.span key={node.id} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={transitions.fast} className="min-w-0 flex-1 truncate text-sm font-medium" id="quick-look-name">{node.name}</motion.span>
             </AnimatePresence>
             {/* (in the trash, only what it is: the server gives nothing of what's in it till it's restored) */}
+            {onAsk && <AskButton id="quick-look-ask" onClick={onAsk} />}
             {!node.trashed && <Button size="icon-sm" variant="ghost" id="quick-look-info" aria-pressed={info} aria-label={t('info')} title={`${t('info')} (I)`} onClick={() => onInfo(!info)} className={cn(info && 'bg-selected text-primary')}><Info /></Button>}
             <Button size="icon-sm" variant="ghost" id="quick-look-close" aria-label={t('close')} title={`${t('close')} (Space)`} onClick={onClose}><X /></Button>
           </header>

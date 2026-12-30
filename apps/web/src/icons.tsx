@@ -1,3 +1,4 @@
+import { AskcatMark } from '@corecat/ui/ask'
 import { useId } from 'react'
 // dbcat's logo (apps/assets/icons/logo.svg: a placeholder, a drawer with a cat's ears), in the colour of the text around it
 export function Logo({ className }: { className?: string }) {
@@ -22,4 +23,9 @@ export function LanguageIcon({ className }: { className?: string }) {
       <path d={GA} />
     </svg>
   )
+}
+
+/** askcat's mark in askcat's colour (its small text's, lighter in the dark), whatever is around it: the menus' "Ask askcat" */
+export function AskIcon({ className }: { className?: string }) {
+  return <AskcatMark className={`${className ?? ''} text-[#4a72d8]! dark:text-[#8eaaf2]!`} />
 }

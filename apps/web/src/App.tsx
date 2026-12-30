@@ -32,12 +32,13 @@ import { useKept } from './kept'
 import { useLast } from './last'
 import { Mailbox, MailProvider } from './mail'
 import { Path } from './Path'
+import { askAbout as askAboutIn, DbcatCommand, useAskable } from './ask'
 import { QuickLook } from './QuickLook'
 import { ButtonMenu } from '@corecat/ui/components/button-menu'
 import { VaultDialog } from '@corecat/ui/components/vault-dialog'
 import { SearchBox } from './Search'
 import { Sidebar } from './Sidebar'
-import { askUsed, canWrite, clearUploads, flat, found, hasKey, isMine, mayEdit, search, showIn, lock, moveAsked, nameOf, vaultKey, copy, files, folderOf, into, isStarred, makeFolder, moveInto, now, openable, openFile, pick, redo, refresh, rename as renameNode, restore, sealFor, star, step, toTrash, undo, up, upload, useSteps, useStore, viewKey, why, type Item } from './store'
+import { askUsed, canWrite, pathOf, clearUploads, flat, found, hasKey, isMine, mayEdit, search, showIn, lock, moveAsked, nameOf, vaultKey, copy, files, folderOf, into, isStarred, makeFolder, moveInto, now, openable, openFile, pick, redo, refresh, rename as renameNode, restore, sealFor, star, step, toTrash, undo, up, upload, useSteps, useStore, viewKey, why, type Item } from './store'
 import { useSwipe } from './swipe'
 
 export function App() {
@@ -191,6 +192,10 @@ function Browser({ compact, drawer, onDrawer, onSwipes }: { compact: boolean; dr
   }
   const all = () => pick(new Set(nodes.map((n) => n.id)))
   const stars = s.stars !== null
+  // Asking askcat about those picked, or the one in Quick look: the command window opened about them (corecat 1.13; askcat's cat, at
+  // the bottom right, opens it too, about what's picked or the place open). None when askcat isn't on the server: no menu row
+  const askable = useAskable()
+  const askAbout = (ns: Item[]) => askAboutIn(ns, flat(v) ? null : pathOf(v))
 
   /** What can be done with those picked (or the one a menu's opened on) */
   const menu = (ids: Set<string>): MenuItem[][] => {
@@ -203,6 +208,7 @@ function Browser({ compact, drawer, onDrawer, onSwipes }: { compact: boolean; dr
     const sharing = mine && n ? [item('share', () => setSharing(n)), ...(!n.locked ? [item('link', () => setLinking(n))] : [])] : []
     return [
       n ? [...(n.kind === 'folder' ? [item('openFolder', () => void into(n)), item('open', () => lookAt(n))] : [item('open', () => lookAt(n))]), ...(finding ? [item('showIn', () => void showIn(n))] : []), ...(n.kind === 'file' ? [item('download', () => void openFile(n, true).catch(fail)), ...(openable(n) ? [item('openTab', () => void openFile(n).catch(fail))] : [])] : []), item('info', () => lookAt(n, true))] : [],
+      askable && some ? [item('ask', () => askAbout(ns))] : [],
       !edit || !some ? [] : [
         ...(n ? [item('rename', () => rename(n))] : []),
         ...(filesOnly && copied ? [item('copy', () => void copy(ns, folderOf() ?? undefined))] : []),
@@ -232,7 +238,7 @@ function Browser({ compact, drawer, onDrawer, onSwipes }: { compact: boolean; dr
       if (document.querySelector('[role=dialog][data-state=open], [role=alertdialog][data-state=open], [role=menu][data-state=open], [data-drawer]')) return
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'l') { e.preventDefault(); return setEditingPath(true) }
       if (pressed(e, 'search') || (e.key === '/' && !isTyping(e.target) && !e.ctrlKey && !e.metaKey && !e.altKey)) { e.preventDefault(); field.current?.focus(); field.current?.select(); return }
-      if (isTyping(e.target)) return
+      if (isTyping(e.target) || (e.target as Element | null)?.closest?.('[data-ask-box]')) return
       const go_ = (fn: () => void) => { e.preventDefault(); fn() }
       if (looking && (e.key === ' ' || e.key === 'Escape')) return go_(() => setLooking(false))
       if (looking && pressed(e, 'info')) return go_(() => (inTrash ? setLooking(false) : setLookInfo(!lookInfo)))
@@ -400,7 +406,9 @@ function Browser({ compact, drawer, onDrawer, onSwipes }: { compact: boolean; dr
       <div aria-hidden id="drop-here" data-on={dropping || undefined} className={cn('border-primary/60 bg-primary/5 pointer-events-none absolute inset-2 z-30 grid place-items-center rounded-xl border-2 border-dashed transition-opacity duration-200', dropping ? 'opacity-100' : 'opacity-0')}>
         <p className="bg-card rounded-full px-4 py-2 text-sm font-medium shadow">{t('dropHere', { where })}</p>
       </div>
-      <QuickLook node={lookNode} compact={compact} info={lookInfo || inTrash} onInfo={setLookInfo} onClose={() => setLooking(false)} onVersions={setVersions} />
+      <QuickLook node={lookNode} compact={compact} info={lookInfo || inTrash} onInfo={setLookInfo} onClose={() => setLooking(false)} onVersions={setVersions}
+        onAsk={askable && lookNode && !lookNode.trashed && !(lookNode.kind === 'file' && lookNode.locked) ? () => askAbout([lookNode]) : undefined} />
+      <DbcatCommand />
       <NameDialog open={!!naming} title={namingShown?.title ?? ''} start={namingShown?.start ?? ''} onClose={() => setNaming(null)} onSave={(n) => naming!.save(n)} />
       <VersionsDialog node={versions} onClose={() => setVersions(null)} />
       {/* (corecat's, as tabcat's and bibcat's: people found as their name's typed, their photos, roles; shared at once) */}

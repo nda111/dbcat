@@ -2,10 +2,24 @@
 // and the earlier ones a line a feature ("Earlier"). The pictures are of invented files only (public/news, made by
 // tests/news_pictures.py), never of anyone's own.
 import type { News } from '@corecat/ui/components/whats-new'
-import { Blocks, Eye, FolderOpen, Search, Users } from 'lucide-react'
+import { Blocks, Eye, FolderOpen, History, MessageCircleQuestion, Search, Users, Wand2 } from 'lucide-react'
 
 export const RELEASES = 'https://github.com/nda111/dbcat/releases'
 export const NEWS: News[] = [
+  {
+    version: '1.2.0', date: '2026-12-30', // (the release's day, set as it's released)
+    items: [
+      { picture: '/news/1.2.0-ask.webp', icon: MessageCircleQuestion,
+        en: { title: 'askcat, a press away', text: 'With askcat on your server, its cat sits at the bottom right. Press it, or Ctrl+K, and ask about the files picked, the folder open or all of dbcat, with a few ideas to start. Ask askcat in a file’s menu, or in Quick look, does the same.' },
+        ko: { title: '누르면 바로 askcat', text: '서버에 askcat이 있으면 오른쪽 아래에 고양이가 앉아 있어요. 고양이나 Ctrl+K를 누르고, 고른 파일, 열린 폴더, dbcat 전체 중 무엇에 대해 물을지 골라 물어보세요. 해 볼 만한 것도 몇 가지 알려 줘요. 파일 메뉴나 훑어보기의 ‘askcat에게 묻기’도 같은 창을 열어요.' } },
+      { picture: '/news/1.2.0-tools.webp', icon: Wand2,
+        en: { title: 'askcat can use your files', text: 'Asked, askcat finds and reads your files, and does what you could: write, move, copy, trash, favourite, share or stop sharing, save a file from the web, many at once. Each change is a card first, its files marked in the list; untick some, and undo it all in one press.' },
+        ko: { title: 'askcat이 파일을 다뤄요', text: '부탁하면 askcat이 파일을 찾아 읽고, 내가 할 수 있는 일을 해요. 쓰기, 이동, 복사, 휴지통으로 이동, 즐겨찾기, 공유와 공유 중지, 웹에서 파일 저장까지, 여러 개도 한 번에요. 바꾸기 전에 카드로 먼저 보여 주고 목록에도 표시해요. 일부만 고를 수 있고, 한 번에 되돌릴 수 있어요.' } },
+      { picture: '/news/1.2.0-versions.webp', icon: History,
+        en: { title: 'Delete earlier versions', text: 'In a file’s versions (V), delete one you no longer need, or all the earlier ones at once, to free up room. It asks first: a deleted version can’t be brought back.' },
+        ko: { title: '이전 버전 삭제', text: '파일의 버전(V)에서 필요 없는 버전 하나나 이전 버전 전부를 한 번에 지워 공간을 비워요. 지운 버전은 되살릴 수 없어서 먼저 물어봐요.' } },
+    ],
+  },
   {
     version: '1.0.0', date: '2026-12-17',
     items: [

@@ -2,6 +2,34 @@
 
 What changed in each release of dbcat. Its web app and its plugin for the server (`dbcat-server`) have one version together.
 
+## 1.2.0 (2026-12-30)
+
+**New**
+- askcat in dbcat, when your server has it: askcat's cat sits at the bottom right, holding a server in dbcat's blue (it moves up
+  while uploads are shown). Press it, or Ctrl+K (⌘K), and the same window as in every CSW Studio app opens: about the files picked,
+  else the folder open, else all of dbcat, as you choose at its top, with a few ideas to ask. Ask askcat in a file's menu, and the
+  button in Quick look, open it about those. askcat is told which files they are and where, never what's in them: it reads what
+  it needs. Files locked with your vault are never opened. On a phone the window is a sheet from the bottom. Signing out forgets
+  what was asked in this browser.
+- askcat can use your files as you would. It can look through them: a folder's list or its tree, Favourites and Recent, a search
+  by name or by the text in a file, what a file is (its versions, who it's shared with, its links), and read files, a part of a
+  long text or a few at once (a PDF or a picture is given to askcat to read). It can change them: write a text file or change a
+  piece of it (a new version, the earlier one kept), make folders, move, rename and copy, move to the trash and bring back, add to
+  Favourites or take off, make an earlier version the file again, stop sharing with an account, and save a file from a web address
+  into a folder (only from the public internet, up to 100 MB). Moving, copying, trashing, bringing back and Favourites take up to
+  50 things at once. A file can be named by its name alone, where only one has it.
+- Before anything changes, askcat shows a card saying exactly what, and the files it would change are marked in the list. For
+  several at once, each is ticked: untick those to leave as they are. What it changes in one go is undone in one press (Undo in
+  askcat's window, or ask askcat to undo it), and done again; anything changed since is left as it is. Sharing with an account,
+  making a link, ending a link, deleting earlier versions and deleting for good from the trash (some, or all of it) can't be
+  undone: askcat asks each time, and the card says so.
+- Delete earlier versions of a file: in its versions (V), each has a delete button, and "Delete all earlier versions" clears them
+  at once. Asked first, since a deleted version can't be brought back. The version the file has now stays.
+- All of this on a server with corecat 1.13 or later.
+
+**Fixed**
+- A button's menu gives the focus back to its button as it shuts, and never takes it from a field you're typing in.
+
 ## 1.1.1 (2026-12-18)
 
 **Changed**
