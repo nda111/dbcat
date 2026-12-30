@@ -25,8 +25,11 @@ export function useAskable() {
   useEffect(() => {
     if (!uid || !server) return setOn(false)
     let live = true
-    ask.status().then((s) => live && setOn(s.ready || !['none', 'off', 'offline'].includes(s.why)), () => live && setOn(false))
-    return () => { live = false }
+    const look = () => ask.status().then((s) => live && setOn(s.ready || !['none', 'off', 'offline'].includes(s.why)), () => live && setOn(false))
+    // (looked at again as the page is come back to: askcat turned on, or off, in another tab meanwhile)
+    const back = () => { if (document.visibilityState === 'visible') void look() }
+    void look(); document.addEventListener('visibilitychange', back)
+    return () => { live = false; document.removeEventListener('visibilitychange', back) }
   }, [uid, server])
   return on
 }
@@ -57,14 +60,22 @@ const SERVER = (
   </g>
 )
 
-/** The rows a card would change, marked in the list while it waits (its ticks followed); the function clearing them */
+/** The rows a card would change, marked in the list while it waits (its ticks followed); the function clearing them. Rows drawn
+ *  while it waits (a folder gone into, the list shown as a grid, the list come back) are marked as they come */
 function mark(card: PreviewCard, answer: Record<string, unknown> | null): () => void {
   const ticked = answer && Array.isArray(answer.items) ? (answer.items as string[]) : null
   const named = [card.args.id, card.args.path, ...(Array.isArray(card.args.paths) ? card.args.paths : [])].filter((x): x is string => typeof x === 'string')
   const ids = new Set(ticked ?? [...card.marks, ...named])
-  const rows = [...document.querySelectorAll<HTMLElement>('[data-row]')].filter((r) => ids.has(r.dataset.row!))
-  for (const r of rows) r.dataset.askMark = ''
-  return () => { for (const r of rows) delete r.dataset.askMark }
+  const apply = () => {
+    for (const r of document.querySelectorAll<HTMLElement>('[data-row]')) if (ids.has(r.dataset.row!) && r.dataset.askMark === undefined) r.dataset.askMark = ''
+  }
+  let frame = 0
+  const watch = new MutationObserver(() => { if (!frame) frame = requestAnimationFrame(() => { frame = 0; apply() }) })
+  apply(); watch.observe(document.body, { childList: true, subtree: true })
+  return () => {
+    watch.disconnect(); cancelAnimationFrame(frame)
+    for (const r of document.querySelectorAll<HTMLElement>('[data-row][data-ask-mark]')) delete r.dataset.askMark
+  }
 }
 
 const SUGGEST = {
@@ -96,7 +107,9 @@ export function DbcatCommand() {
     const fit = () => setBottom(Math.round(window.innerHeight - el.getBoundingClientRect().top + 8))
     const watch = new ResizeObserver(fit)
     watch.observe(el); fit()
-    return () => watch.disconnect()
+    // (the window's height changed: the panel moves with the bottom, its size the same)
+    window.addEventListener('resize', fit)
+    return () => { watch.disconnect(); window.removeEventListener('resize', fit) }
   }, [going])
   const suggestions = (sc: ScopeItem | null): CommandSuggestion[] =>
     SUGGEST[sc?.of ?? 'app'].map((k) => ({ label: t(k), prompt: t(`${k}Prompt`) }))
