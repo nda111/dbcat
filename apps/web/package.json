@@ -12,8 +12,8 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@corecat/client": "file:/home/airlab/.cache/csw-studio/stage/corecat/v1.13-dev/corecat-client-1.13.0-dev.5.gc079c1b.db7b17a2.tgz",
-    "@corecat/ui": "file:/home/airlab/.cache/csw-studio/stage/corecat/v1.13-dev/corecat-ui-1.13.0-dev.5.gc079c1b.db7b17a2.tgz",
+    "@corecat/client": "file:/home/airlab/.cache/csw-studio/stage/corecat/v1.13-dev/corecat-client-1.13.0-dev.6.gc079c1b.deb0cd94.tgz",
+    "@corecat/ui": "file:/home/airlab/.cache/csw-studio/stage/corecat/v1.13-dev/corecat-ui-1.13.0-dev.6.gc079c1b.deb0cd94.tgz",
     "cn": "^0.5.2",
     "lucide-react": "^1.88.0",
     "motion": "^15.0.1",

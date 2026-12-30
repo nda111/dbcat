@@ -33,5 +33,5 @@ def _web():
     return None
 
 
-app = App(name='dbcat', version=_version(), drive=True, corecat='>=1.13.0.dev5,<2', web=_web(), repo='nda111/dbcat')
+app = App(name='dbcat', version=_version(), drive=True, corecat='>=1.13.0.dev6,<2', web=_web(), repo='nda111/dbcat')
 tools.install(app)
