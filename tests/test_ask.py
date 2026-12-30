@@ -191,6 +191,28 @@ try:
     rows = X.eval_on_selector_all('[data-command-card] [data-ask-row]', 'rs => rs.map((r) => r.dataset.askRow)')
     check(sorted(rows) == sorted([notes, plan]) and marked() == sorted([notes, plan]), f"askcat's card: dbcat's, a ticked row each, and both marked in the list ({rows}, {marked()})")
     shot(X, 'ask-card.png')
+    # (the marks read in either theme: each marked row's name against what's behind it, every layer laid over the one under it, 4.5:1 at least)
+    CONTRAST = """() => {
+      const c = document.createElement('canvas').getContext('2d', { willReadFrequently: true })
+      const rgba = (s) => { c.clearRect(0, 0, 1, 1); c.fillStyle = '#000'; c.fillStyle = s; c.fillRect(0, 0, 1, 1); const d = c.getImageData(0, 0, 1, 1).data; return [d[0], d[1], d[2], d[3] / 255] }
+      const over = (top, under) => [0, 1, 2].map((i) => top[i] * top[3] + under[i] * (1 - top[3]))
+      const lum = (x) => { const [r, g, b] = x.map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4 }); return 0.2126 * r + 0.7152 * g + 0.0722 * b }
+      return [...document.querySelectorAll('[data-row][data-ask-mark]')].map((row) => {
+        const w = document.createTreeWalker(row, NodeFilter.SHOW_TEXT, { acceptNode: (n) => n.textContent.includes('.txt') ? 1 : 3 })
+        const name = w.nextNode()?.parentElement ?? row
+        const layers = []; for (let e = name; e; e = e.parentElement) layers.push(rgba(getComputedStyle(e).backgroundColor))
+        let bg = [255, 255, 255]; const root = rgba(getComputedStyle(document.documentElement).backgroundColor); if (root[3]) bg = over(root, bg)
+        for (const l of layers.reverse()) if (l[3]) bg = over(l, bg)
+        const fg = over(rgba(getComputedStyle(name).color), bg), [a, b] = [lum(fg), lum(bg)].sort((p, q) => q - p)
+        return [name.textContent, Math.round(((a + 0.05) / (b + 0.05)) * 100) / 100]
+      })
+    }"""
+    for theme in ('dark', 'light'):
+        X.evaluate(f"() => document.documentElement.dataset.theme = '{theme}'"); X.wait_for_timeout(300)
+        got = X.evaluate(CONTRAST)
+        check(len(got) == 2 and all(r >= 4.5 for _, r in got), f'the marked names read in the {theme} theme, 4.5:1 at least ({got})')
+        if theme == 'dark': shot(X, 'ask-card-dark.png')
+    X.evaluate("() => delete document.documentElement.dataset.theme"); X.wait_for_timeout(200)
     X.locator(f'[data-command-card] [data-ask-row="{plan}"] input[type=checkbox]').uncheck(); X.wait_for_timeout(300)
     check(marked() == [notes], f'one unticked: only the other marked ({marked()})')
     X.click('[data-command-card] [data-ask-deny]')
