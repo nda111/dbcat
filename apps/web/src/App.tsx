@@ -230,12 +230,12 @@ function Browser({ compact, drawer, onDrawer, onSwipes }: { compact: boolean; dr
     [item('selectAll', nodes.length ? all : undefined)],
   ]
 
-  // Keys, as the menus say (a dialog or a menu open has its own; typing, the field's)
+  // Keys, as the menus say (a dialog or a menu open has its own, askcat's window too, wherever the focus is; typing, the field's)
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       // (an Escape that closed a question or a menu was that one's: it's closed by now, and what's under it stays as it was)
       if (e.key === 'Escape' && e.defaultPrevented) return
-      if (document.querySelector('[role=dialog][data-state=open], [role=alertdialog][data-state=open], [role=menu][data-state=open], [data-drawer]')) return
+      if (document.querySelector('[role=dialog][data-state=open], [role=alertdialog][data-state=open], [role=menu][data-state=open], [data-drawer], [data-command-box]:not([data-pinned])')) return
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'l') { e.preventDefault(); return setEditingPath(true) }
       if (pressed(e, 'search') || (e.key === '/' && !isTyping(e.target) && !e.ctrlKey && !e.metaKey && !e.altKey)) { e.preventDefault(); field.current?.focus(); field.current?.select(); return }
       if (isTyping(e.target) || (e.target as Element | null)?.closest?.('[data-ask-box]')) return
