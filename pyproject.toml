@@ -11,7 +11,7 @@ dev = [
     "nodejs-wheel>=24,<25",
     "playwright",
     "httpx>=0.28,<1",
-    "corecat-server>=1.13.0.dev6,<2",
+    "corecat-server>=1.13,<2",
     "dbcat-server",
 ]
 
@@ -20,5 +20,5 @@ package = false
 
 # (corecat's server: its GitHub release file, moved on as corecat releases)
 [tool.uv.sources]
-corecat-server = { path = "/home/airlab/.cache/csw-studio/stage/corecat/v1.13-dev/corecat_server-1.13.0.dev6+gc079c1b.deb0cd94-py3-none-any.whl" }
+corecat-server = { path = "/home/airlab/.cache/csw-studio/stage/corecat/v1.13.0/corecat_server-1.13.0-py3-none-any.whl" }
 dbcat-server = { path = "apps/plugin", editable = true }
