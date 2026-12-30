@@ -2,7 +2,7 @@
 
 What changed in each release of dbcat. Its web app and its plugin for the server (`dbcat-server`) have one version together.
 
-## 1.2.0 (2026-12-30)
+## 1.2.0 (2027-01-01)
 
 **New**
 - askcat in dbcat, when your server has it: askcat's cat sits at the bottom right, holding a server in dbcat's blue (it moves up

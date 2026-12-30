@@ -7,7 +7,7 @@ import { Blocks, Eye, FolderOpen, History, MessageCircleQuestion, Search, Users,
 export const RELEASES = 'https://github.com/nda111/dbcat/releases'
 export const NEWS: News[] = [
   {
-    version: '1.2.0', date: '2026-12-30', // (the release's day, set as it's released)
+    version: '1.2.0', date: '2027-01-01', // (the release's day, set as it's released)
     items: [
       { picture: '/news/1.2.0-ask.webp', icon: MessageCircleQuestion,
         en: { title: 'askcat, a press away', text: 'With askcat on your server, its cat sits at the bottom right. Press it, or Ctrl+K, and ask about the files picked, the folder open or all of dbcat, with a few ideas to start. Ask askcat in a file’s menu, or in Quick look, does the same.' },
