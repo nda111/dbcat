@@ -169,6 +169,8 @@ async function findNow(text: string): Promise<Item[]> {
   if (state.view.kind === 'find' && state.view.text === text) set({ more })
   return named([...nodes, ...open.filter((n): n is Node => !!n && !n.in_trash)])
 }
+/** Things found by name or text, everywhere the account reaches (askcat's page view tools, to go to one) */
+export const lookUp = (text: string): Promise<Item[]> => findNow(text)
 let typed: ReturnType<typeof setTimeout> | undefined
 /** Searched for, as it's typed (asked once the typing stops a moment); emptied: back where it was before */
 export function search(text: string) {

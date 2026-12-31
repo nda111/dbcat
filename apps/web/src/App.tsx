@@ -33,6 +33,7 @@ import { useLast } from './last'
 import { Mailbox, MailProvider } from './mail'
 import { Path } from './Path'
 import { askAbout as askAboutIn, DbcatCommand, useAskable } from './ask'
+import { usePageViews } from './views'
 import { QuickLook } from './QuickLook'
 import { ButtonMenu } from '@corecat/ui/components/button-menu'
 import { VaultDialog } from '@corecat/ui/components/vault-dialog'
@@ -195,6 +196,8 @@ function Browser({ compact, drawer, onDrawer, onSwipes }: { compact: boolean; dr
   // Asking askcat about those picked, or the one in Quick look: the command window opened about them (corecat 1.13; askcat's cat, at
   // the bottom right, opens it too, about what's picked or the place open). None when askcat isn't on the server: no menu row
   const askable = useAskable()
+  // (askcat's page view tools: open, show, search, sort, list or grid, pick; as the person would, here)
+  usePageViews({ sort: (by, down) => { setSoonKept(''); setSortKept(`${by} ${down ? 'down' : 'up'}`) }, view: setView, look: (id) => { pick(new Set([id])); setLookId(id) } })
   const askAbout = (ns: Item[]) => askAboutIn(ns, flat(v) ? null : pathOf(v))
 
   /** What can be done with those picked (or the one a menu's opened on) */
