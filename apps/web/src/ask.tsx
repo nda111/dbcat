@@ -39,7 +39,7 @@ const nameOf = (n: Item) => (n.name_locked ? t('lockedName') : n.name)
 /** Those picked, as a scope: each by its id, with where it is (the place open's path, if they're in it) */
 export function pickedScope(ns: Item[], where: string[] | null): ScopeItem {
   const items = ns.slice(0, MOST).map((n) => ({ id: n.id, label: where ? [...where, nameOf(n)].join('/') : nameOf(n) }))
-  return { id: 'picked', of: 'picked', label: ns.length === 1 ? nameOf(ns[0]!) : t('scopePicked', { n: String(ns.length) }), items, ...(ns.length > MOST ? { more: ns.length - MOST } : {}) }
+  return { id: 'picked', of: 'picked', label: ns.length === 1 ? nameOf(ns[0]!) : t('scopePicked', { n: String(ns.length) }), items, ...(ns.length > MOST ? { more: ns.length - MOST } : {}), needs: ['items'] }
 }
 
 /** The command window opened about these (the menus' "Ask askcat", Quick look's button) */
