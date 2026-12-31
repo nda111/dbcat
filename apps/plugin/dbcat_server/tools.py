@@ -74,13 +74,43 @@ FOLDER = {'type': 'string', 'description': 'The folder it goes into, as dbcat sh
 LOCKED = "It is locked with the person's vault: they can open it in dbcat."
 
 
+# (what people are shown each tool as (corecat 1.13): it heads its group in askcat's one card for an answer, and is the card's
+# text when none can be made; in the words dbcat's pages use)
+LABELS = {
+    'list': {'en': 'List a folder', 'ko': '폴더 보기'},
+    'tree': {'en': "Show a folder's tree", 'ko': '폴더 구조 보기'},
+    'search': {'en': 'Search files', 'ko': '파일 검색'},
+    'info': {'en': 'Get info', 'ko': '정보 보기'},
+    'versions': {'en': 'List versions', 'ko': '버전 보기'},
+    'read_file': {'en': 'Read a file', 'ko': '파일 읽기'},
+    'read_files': {'en': 'Read files', 'ko': '파일 여러 개 읽기'},
+    'write_text': {'en': 'Write text files', 'ko': '텍스트 파일 쓰기'},
+    'edit_text': {'en': 'Edit text files', 'ko': '텍스트 파일 고치기'},
+    'make_folder': {'en': 'Make folders', 'ko': '폴더 만들기'},
+    'move': {'en': 'Move or rename', 'ko': '옮기기·이름 바꾸기'},
+    'copy': {'en': 'Copy files', 'ko': '파일 사본 만들기'},
+    'trash': {'en': 'Move to the trash', 'ko': '휴지통으로 이동'},
+    'restore': {'en': 'Restore from the trash', 'ko': '휴지통에서 되살리기'},
+    'upload_url': {'en': 'Save from the web', 'ko': '웹에서 저장'},
+    'favourite': {'en': 'Favourites', 'ko': '즐겨찾기'},
+    'unshare': {'en': 'Stop sharing', 'ko': '공유 그만두기'},
+    'restore_version': {'en': 'Bring back an earlier version', 'ko': '이전 버전으로 되돌리기'},
+    'share': {'en': 'Share with an account', 'ko': '계정과 공유'},
+    'make_link': {'en': 'Make a link', 'ko': '링크 만들기'},
+    'end_link': {'en': 'End links', 'ko': '링크 없애기'},
+    'delete_versions': {'en': 'Delete earlier versions', 'ko': '이전 버전 삭제'},
+    'delete_for_good': {'en': 'Delete for good', 'ko': '영구 삭제'},
+}
+
+
 def install(app):
     """dbcat's tools, on its App"""
 
     def tool(name, what, params=None, optional=(), kind='read', card_of=None):
-        shown = (lambda user, args, lang: card(app, user, args, lang, card_of)) if card_of else None
+        shown = (lambda user, args, lang: card(app, user, args, lang, card_of, LABELS[name])) if card_of else None
         # (each change tool records one step to undo (corecat 1.12): said, step=True, for askcat's card to say it can be undone)
-        put = app.tool(name, what, params=params or {}, optional=optional, kind=kind, touches=TOUCHES, step=kind == 'change', **({'card': shown} if shown else {}))
+        put = app.tool(name, what, params=params or {}, optional=optional, kind=kind, touches=TOUCHES, step=kind == 'change', label=LABELS[name],
+                       **({'card': shown} if shown else {}))
 
         def said_in(fn):
             @functools.wraps(fn)
@@ -1514,7 +1544,7 @@ def marked(c, a: dict) -> list:
         return []
 
 
-def card(app, user, args, lang, do):
+def card(app, user, args, lang, do, label=None):
     ko = lang == 'ko'
     here = in_korean if ko else (lambda p: p)
     where = (args.get('path') or args.get('id') or '').strip()
@@ -1524,7 +1554,7 @@ def card(app, user, args, lang, do):
     except ToolError:  # (refused before any card: the model is told why, and the person is asked nothing)
         raise
     except Exception:
-        got = f'{do}: {where}' + (f'\n\n{args.get("text") or args.get("content") or ""}' if do == 'write' else '')
+        got = f'{(label or {}).get("ko" if ko else "en") or do}: {here(where)}' + (f'\n\n{args.get("text") or args.get("content") or ""}' if do == 'write' else '')
     # (corecat 1.13: the ids of what it changes, for the page to mark them in its list as the card waits)
     text, view, marks = (got.text, got.view, got.marks) if isinstance(got, V.Card) else (got, None, [])
     return V.Card(text=text, view=view, marks=marks or marked(c, args))
