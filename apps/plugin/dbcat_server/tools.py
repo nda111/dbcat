@@ -108,8 +108,9 @@ def install(app):
 
     def tool(name, what, params=None, optional=(), kind='read', card_of=None):
         shown = (lambda user, args, lang: card(app, user, args, lang, card_of, LABELS[name])) if card_of else None
-        # (each change tool records one step to undo (corecat 1.12): said, step=True, for askcat's card to say it can be undone)
-        put = app.tool(name, what, params=params or {}, optional=optional, kind=kind, touches=TOUCHES, step=kind == 'change', label=LABELS[name],
+        # (each change tool records one step to undo (corecat 1.12): said, step=True, for askcat's card to say it can be undone; a light one
+        # (corecat 1.13: done at once in the person's own window, shown done with one Undo) records its step the same way)
+        put = app.tool(name, what, params=params or {}, optional=optional, kind=kind, touches=TOUCHES, step=kind in ('change', 'light'), label=LABELS[name],
                        **({'card': shown} if shown else {}))
 
         def said_in(fn):
@@ -384,7 +385,7 @@ def install(app):
 
     @tool('favourite', "Put files or folders in the person's Favourites, or take them out (on: false); several at once (paths). (즐겨찾기, 별표)",
           {'path': PLACE, 'id': ID, 'paths': MANY, 'on': {'type': 'boolean', 'description': 'false: out of Favourites (in, if not given)'}},
-          ('path', 'id', 'paths', 'on'), 'change', 'favourite')
+          ('path', 'id', 'paths', 'on'), 'light', 'favourite')  # (light: only the person's own stars, seen by no one else, put back by one Undo)
     def favourite(call):
         ns, on = planned_favourite(call, call.args)
         ns = chosen(call, ns)
