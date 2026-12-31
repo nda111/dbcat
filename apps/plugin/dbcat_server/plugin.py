@@ -33,5 +33,5 @@ def _web():
     return None
 
 
-app = App(name='dbcat', version=_version(), drive=True, corecat='>=1.13,<2', web=_web(), repo='nda111/dbcat')
+app = App(name='dbcat', version=_version(), drive=True, corecat='>=1.13,<2', web=_web(), repo='nda111/dbcat', skills='skills')  # (its built-in skills: skills/<name>/SKILL.md)
 tools.install(app)

@@ -66,13 +66,13 @@ appdata = store.appdata(boss['id'])['id']
 specs = {s.name: s for s in core.tools.list(boss, apps=['dbcat'])}
 KINDS = {'list': 'read', 'tree': 'read', 'search': 'read', 'info': 'read', 'versions': 'read', 'read_file': 'read', 'read_files': 'read',
          'write_text': 'change', 'edit_text': 'change', 'make_folder': 'change', 'move': 'change', 'copy': 'change', 'trash': 'change',
-         'restore': 'change', 'upload_url': 'change', 'favourite': 'change', 'unshare': 'change', 'restore_version': 'change', 'share': 'lasting', 'make_link': 'lasting', 'end_link': 'lasting',
+         'restore': 'change', 'upload_url': 'change', 'favourite': 'light', 'unshare': 'change', 'restore_version': 'change', 'share': 'lasting', 'make_link': 'lasting', 'end_link': 'lasting',
          'delete_versions': 'lasting', 'delete_for_good': 'lasting', 'undo': 'change'}
 import re, inspect, dbcat_server.tools as T
 check(all(re.search(r'\([^()]*[가-힣][^()]*\)$', s.what) for k, s in specs.items() if k != 'undo'), "each tool's what ends with Korean words, for askcat's picking by meaning")
 said = [l for l in inspect.getsource(T).splitlines() if 'dbcat_' in l and not re.search(r"description|@tool\(|^\s*#|^\S|dbcat_undo, corecat", l)]
 check(not said, f'no tool names in what the tools answer ({said})')
-check({k for k, s in specs.items() if s.public()['step']} == {k for k, v in KINDS.items() if v == 'change'} - {'undo'}, 'the change tools say they record a step to undo')
+check({k for k, s in specs.items() if s.public()['step']} == {k for k, v in KINDS.items() if v in ('change', 'light')} - {'undo'}, 'the change and light tools say they record a step to undo')
 check({k: s.kind for k, s in specs.items()} == KINDS, f'the tools, each of its kind ({ {k: s.kind for k, s in specs.items()} })')
 check(all(specs[k].card_of for k, v in KINDS.items() if v != 'read'), 'each that changes something has its card')
 check(specs['list'].full == 'dbcat_list' and specs['write_text'].hints.get('readOnlyHint') is False and specs['read_file'].hints.get('readOnlyHint') is True, 'their names and hints, as models and outside clients get them')
